@@ -1015,7 +1015,6 @@ let
           }
           // pkgs.lib.optionalAttrs (arguments ? runtimeHook) { inherit (arguments) runtimeHook; };
         pyproject = false;
-        strictDeps = true;
       }
     );
   mkTestEnvironment =
