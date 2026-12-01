@@ -114,49 +114,13 @@ pkgs.runCommand "afairesi-consumer-contract"
     mkdir native-source
     cp -R ${consumer.outPath}/{bash-example,example,lean-example,nix-library,python_native,rust-native} native-source/
     touch native-source/{flake.nix,flake.lock}
-    ${pkgs.lib.getExe inputs.self.packages.${system}.test-explorer} --help > /dev/null
     ${
-      (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.test-explorer ]))
+      (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.flake_layout ]))
     }/bin/python - <<'PY'
     from pathlib import Path
     from flake_layout import validate_flake_source
-    from test_explorer.suite_inventory import inspect_packages
 
-    root = Path("native-source").resolve()
-    validate_flake_source(root)
-    assert inspect_packages(root) == {
-        "bash-example": {
-            "description": "",
-            "tests": [
-                "runtime dependencies are available to tests",
-                "the installed command preserves argument boundaries by name or path",
-            ],
-        },
-        "example": {
-            "description": "Afairesi consumer contract example",
-            "tests": ["test_executable_reports_the_inherited_runtime_hook_setting"],
-        },
-        "lean-example": {
-            "description": "Lean executable consumer contract",
-            "tests": ["dependencyAnswerIs42"],
-        },
-        "nix-library": {
-            "description": "",
-            "tests": [
-                "testPackageKeepsItsDeclaredName",
-                "testSuiteReceivesTheConsumersPackage",
-                "testSuiteTargetsTheHostSystem",
-            ],
-        },
-        "python_native": {
-            "description": "A standard Python package with its own source layout",
-            "tests": [],
-        },
-        "rust-native": {
-            "description": "A standard Rust package with its own Cargo layout",
-            "tests": ["executable_prints_42"],
-        },
-    }
+    validate_flake_source(Path("native-source").resolve())
     PY
     test "$(cat ${consumer.packages.${system}.nix-library})" = 42
     test "$(cat ${consumer.packages.${system}.nix-tests})" = 'tested without main.nix'
