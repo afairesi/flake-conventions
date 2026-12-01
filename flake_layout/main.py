@@ -106,7 +106,11 @@ def _package_kind(document: nix_syntax.Document) -> str:
     function = _builder_field(document, "function")
     if function is not None and function.type == "select_expression":
         attrs = function.child_by_field_name("attrpath")
-        if attrs is not None and (parts := nix_syntax.static_attrpath(document, attrs)):
+        if (
+            attrs is not None
+            and (parts := nix_syntax.static_attrpath(document, attrs)) is not None
+            and parts
+        ):
             return BUILDER_KINDS.get(parts[-1], "generic")
     return "generic"
 
@@ -176,7 +180,7 @@ def _layout_issues(root: Path, packages: list[Package], paths: set[Path]) -> lis
         directory = package.root.relative_to(root)
         main = directory / PACKAGE_MAIN_FILES[package.kind]
         conventional.add(main)
-        if suite := PACKAGE_TEST_FILES.get(package.kind):
+        if (suite := PACKAGE_TEST_FILES.get(package.kind)) is not None:
             conventional.add(directory / suite)
         if package.kind != "generic" and (
             main not in paths or not (root / main).is_file()
@@ -203,10 +207,12 @@ def _python_class_mro(
     if name not in classes:
         return [name]
     bases = [ast.unparse(base) for base in classes[name].bases]
-    sequences = [_python_class_mro(classes, base, seen | {name}) for base in bases] + [
+    sequences: list[list[str]] = [
+        _python_class_mro(classes, base, seen | {name}) for base in bases
+    ] + [
         bases.copy(),
     ]
-    result = [name]
+    result: list[str] = [name]
     while sequences := [sequence for sequence in sequences if sequence]:
         candidate = next(
             (

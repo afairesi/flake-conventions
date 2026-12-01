@@ -22,6 +22,7 @@ def test_executable_reports_the_inherited_runtime_hook_setting(
         text=True,
         check=True,
     )
-    if result.stdout != f"{hook or 'unloaded'}\n[]\n":
+    expected = "unloaded" if hook is None else hook
+    if result.stdout != f"{expected}\n[]\n":
         message = "The installed executable changed its runtime hook or argument output"
         raise AssertionError(message)

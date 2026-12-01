@@ -112,6 +112,8 @@ let
               "--config"
               "${pkgs.writeText "uncomment.toml" ""}"
               "--no-gitignore"
+              "--ignore"
+              "ty: ignore"
             ];
             priority = 1;
           };
@@ -180,6 +182,19 @@ let
           enabled = true
           preset  = "all"
         }
+      '';
+      tyConfig = pkgs.writeText "ty.toml" ''
+        [rules]
+        all = "error"
+
+        [analysis]
+        strict-equality-semantics = true
+        strict-generic-narrowing = true
+        return-type-inference = "always"
+        respect-type-ignore-comments = false
+
+        [terminal]
+        error-on-warning = true
       '';
     in
     mkTreefmtTool {
@@ -292,23 +307,23 @@ let
               inherit pkgs;
               packageDrv = self.packages.${system}.${name};
             };
-            sources = builtins.filter (path: builtins.pathExists (self.outPath + "/${path}")) [
-              "${name}/main.py"
-              "${name}/test_main.py"
+            sources = builtins.filter (file: builtins.pathExists (self.outPath + "/${name}/${file}")) [
+              "main.py"
+              "test_main.py"
             ];
           in
           {
-            name = "mypy-${name}";
+            name = "ty-${name}";
             value = {
               command = pkgs.writeShellApplication {
-                name = "mypy-${name}";
+                name = "ty-${name}";
                 text = ''
                   export PYTHONPATH=
-                  exec ${pkgs.lib.getExe pkgs.mypy} \
-                    --cache-dir=.mypy_cache/${name} \
-                    --config-file=${pkgs.writeText "mypy.ini" "[mypy]\n"} \
-                    --python-executable=${environment.python}/bin/python \
-                    --no-namespace-packages --strict ${pkgs.lib.escapeShellArgs sources}
+                  export XDG_CONFIG_HOME=${pkgs.emptyDirectory}
+                  cd -- ${pkgs.lib.escapeShellArg name}
+                  exec ${pkgs.lib.getExe pkgs.ty} check \
+                    --config-file=${tyConfig} --project . --python ${environment.python}/bin/python \
+                    ${pkgs.lib.escapeShellArgs sources}
                 '';
               };
               includes = [ "${name}/*.py" ];

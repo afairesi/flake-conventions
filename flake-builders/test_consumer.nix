@@ -146,14 +146,22 @@ pkgs.runCommand "afairesi-consumer-contract"
     chmod -R u+w formatted
     cd formatted
     printf '{}\n' > flake.nix
-    (cd example && ${lintTool}/bin/treefmt --no-cache --on-unmatched=fatal --formatters mypy-example main.py)
+    (cd example && ${lintTool}/bin/treefmt --no-cache --on-unmatched=fatal --formatters ty-example main.py)
+    printf '\nvalue: int = "wrong"  # ty: ignore[invalid-assignment]\n' >> example/main.py
+    treefmt --no-cache --formatters uncomment example/main.py
+    grep -F '# ty: ignore[invalid-assignment]' example/main.py
+    ${lintTool}/bin/treefmt --no-cache --formatters ty-example example/main.py
+    printf '\ndef unparameterized() -> list:\n    return []\n' >> example/main.py
+    if ${lintTool}/bin/treefmt --no-cache --formatters ty-example example/main.py > strict.log 2>&1; then exit 1; fi
+    grep -F '[missing-type-argument]' strict.log
+    cp ${example.src}/main.py example/main.py
     printf '\nimport missing_consumer_dependency\n' >> example/main.py
-    if ${lintTool}/bin/treefmt --no-cache --formatters mypy-example example/main.py > mypy.log 2>&1; then exit 1; fi
-    grep -F 'missing_consumer_dependency' mypy.log | grep -F '[import-not-found]'
+    if ${lintTool}/bin/treefmt --no-cache --formatters ty-example example/main.py > ty.log 2>&1; then exit 1; fi
+    grep -F 'missing_consumer_dependency' ty.log | grep -F '[import-not-found]'
     cp ${example.src}/main.py example/main.py
     for name in orphan unavailable python_native; do
-      if ${lintTool}/bin/treefmt --formatters "mypy-$name" flake.nix > selection.log 2>&1; then exit 1; fi
-      grep -F "formatter mypy-$name not found in config" selection.log
+      if ${lintTool}/bin/treefmt --formatters "ty-$name" flake.nix > selection.log 2>&1; then exit 1; fi
+      grep -F "formatter ty-$name not found in config" selection.log
       if treefmt --formatters "lean4-$name" flake.nix > selection.log 2>&1; then exit 1; fi
       grep -F "formatter lean4-$name not found in config" selection.log
     done
