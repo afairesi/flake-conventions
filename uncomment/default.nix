@@ -9,7 +9,7 @@ let
 in
 pkgs.stdenv.mkDerivation rec {
   inherit pname;
-  buildInputs = pkgs.lib.optionals hostPlatform.isLinux [ pkgs.stdenv.cc.cc.lib ];
+  buildInputs = pkgs.lib.optionals hostPlatform.isLinux [ pkgs.libgcc ];
   doInstallCheck = true;
   installPhase = ''
     runHook preInstall

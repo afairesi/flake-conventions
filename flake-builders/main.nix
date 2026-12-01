@@ -151,17 +151,24 @@ let
     '';
   leanFmt =
     { pkgs }:
+    let
+      inherit (pkgs.lean4) version;
+      hashes = {
+        "4.35.0" = "sha256-jIgeAE5km36uFre/EPymroFNSt2ixM7v7qrM13QBD7g=";
+        "4.36.0" = "sha256-o3UtT/JfTLNUmWk2tlafpRoT66p8Pl4MtLe9y1i7Ei0=";
+      };
+    in
     pkgs.leanPackages.buildLakePackage {
+      inherit version;
       isLibrary = false;
       meta.mainProgram = "lean-fmt";
       pname = "lean-fmt";
       src = pkgs.fetchFromGitHub {
-        hash = "sha256-jIgeAE5km36uFre/EPymroFNSt2ixM7v7qrM13QBD7g=";
+        hash = hashes.${version};
         owner = "jcreinhold";
         repo = "lean-fmt";
-        rev = "v4.35.0";
+        rev = "v${version}";
       };
-      version = "4.35.0";
     };
   lint =
     { pkgs, self }:
