@@ -1,5 +1,5 @@
 { inputs, pkgs, ... }:
-inputs.afairesi.lib.mkPythonPackage {
+inputs.flake-conventions.lib.mkPythonPackage {
   inherit pkgs;
   executable = true;
   meta.description = "Afairesi consumer contract example";

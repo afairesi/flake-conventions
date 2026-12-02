@@ -344,6 +344,18 @@ let
         });
       };
     };
+  mkArtifactPackage =
+    arguments@{
+      name,
+      pkgs,
+      src,
+      ...
+    }:
+    pkgs.runCommand name (builtins.removeAttrs arguments [
+      "pkgs"
+      "name"
+      "src"
+    ]) ''bash ${src + "/build.sh"} "$out"'';
   mkBashPackage =
     arguments@{ pkgs, src, ... }:
     pkgs.writeShellApplication (
@@ -360,6 +372,26 @@ let
         text = builtins.readFile (src + "/main.sh");
       }
     );
+  mkDerivationPackage = mkNative (
+    {
+      pkgs,
+      stdenv ? pkgs.stdenvNoCC,
+      ...
+    }:
+    stdenv.mkDerivation
+  );
+  mkFetchedFilesPackage =
+    {
+      files,
+      meta ? { },
+      name,
+      passthru ? { },
+      pkgs,
+    }:
+    (pkgs.linkFarmFromDrvs name (map pkgs.fetchurl files)).overrideAttrs (previous: {
+      inherit meta;
+      passthru = (previous.passthru or { }) // passthru;
+    });
   mkFlake =
     {
       inputs,
@@ -459,6 +491,9 @@ let
               _: package: package ? runtimeHook && package.runtimeHook != ""
             ) self.packages.${system}
           )
+        // lib.mapAttrs (
+          name: package: mkPublishApp packageSets.${system} package.publishScript name package
+        ) (lib.filterAttrs (_: package: package ? publishScript) self.packages.${system})
       );
       checks = lib.genAttrs systems (
         system:
@@ -752,10 +787,14 @@ let
       // builtins.removeAttrs arguments [ "pkgs" ]
       // {
         buildPhase = ''
+          runHook preBuild
           latexmk -pdf ms.tex
+          runHook postBuild
         '';
         installPhase = ''
+          runHook preInstall
           install -Dm644 ms.pdf "$out/ms.pdf"
+          runHook postInstall
         '';
         passthru = (arguments.passthru or { }) // {
           afairesiKind = "latex";
@@ -939,6 +978,39 @@ let
           ''
       );
     };
+  mkNative =
+    selectBuilder:
+    context@{ pkgs, pname, ... }:
+    attributes:
+    selectBuilder context (finalAttrs: { inherit pname; } // pkgs.lib.toFunction attributes finalAttrs);
+  mkNpmPackage =
+    { pkgs, pname }:
+    attributes:
+    pkgs.buildNpmPackage (
+      finalAttrs:
+      {
+        inherit pname;
+        inherit (pkgs.importNpmLock) npmConfigHook;
+        inherit (pkgs.lib.importJSON (finalAttrs.src + "/package.json")) version;
+        npmDeps = pkgs.importNpmLock { npmRoot = finalAttrs.src; };
+      }
+      // pkgs.lib.toFunction attributes finalAttrs
+    );
+  mkPublishApp = pkgs: script: name: package: {
+    inherit (package) meta;
+    program = pkgs.lib.getExe (
+      pkgs.writeShellApplication {
+        inherit name;
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.gitMinimal
+          pkgs.nix
+        ];
+        text = "exec ${pkgs.runtimeShell} ${script} ${pkgs.lib.escapeShellArg name} ${package}";
+      }
+    );
+    type = "app";
+  };
   mkPythonPackage =
     arguments@{
       executable,
@@ -1039,6 +1111,49 @@ let
         pyproject = false;
       }
     );
+  mkPythonProjectPackage = mkNative (
+    {
+      pkgs,
+      python ? pkgs.python3,
+      ...
+    }:
+    python.pkgs.buildPythonPackage
+  );
+  mkPythonWheelPackage =
+    arguments@{
+      hash,
+      pkgs,
+      pname,
+      python ? pkgs.python3,
+      version,
+      wheelPlatform ? "any",
+      ...
+    }:
+    let
+      src = pkgs.fetchPypi {
+        inherit pname version hash;
+        dist = "py3";
+        format = "wheel";
+        platform = wheelPlatform;
+        python = "py3";
+      };
+    in
+    python.pkgs.buildPythonPackage (
+      {
+        pythonImportsCheck = [ pname ];
+      }
+      // builtins.removeAttrs arguments [
+        "pkgs"
+        "hash"
+        "python"
+        "wheelPlatform"
+      ]
+      // {
+        inherit src;
+        format = "wheel";
+      }
+    );
+  mkRustPackage = mkNative ({ pkgs, ... }: pkgs.rustPlatform.buildRustPackage);
   mkTestEnvironment =
     { packageDrv, pkgs }:
     let
@@ -1255,12 +1370,19 @@ in
   inherit lint;
   lib = {
     inherit
+      mkArtifactPackage
       mkBashPackage
+      mkDerivationPackage
+      mkFetchedFilesPackage
       mkFlake
       mkHtmlPackage
       mkLatexPackage
       mkLean4Package
+      mkNpmPackage
       mkPythonPackage
+      mkPythonProjectPackage
+      mkPythonWheelPackage
+      mkRustPackage
       ;
   };
 }

@@ -8,8 +8,7 @@
 let
   inherit (import ./test_fixtures.nix { inherit inputs pkgs system; }) consumer;
 in
-pkgs.stdenvNoCC.mkDerivation {
-  inherit pname;
+inputs.self.lib.mkDerivationPackage { inherit pkgs pname; } {
   dontBuild = true;
   installPhase = ''
     runHook preInstall

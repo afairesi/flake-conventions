@@ -38,6 +38,7 @@ let
   latexPackage = inputs.self.lib.mkLatexPackage {
     inherit pkgs;
     passthru.manuscript = ./fixtures/example/ms.tex;
+    postInstall = ''touch "$out/installed"'';
     src = ./fixtures/example;
   };
   leanLibrary = consumer.packages.${system}.test_main;
@@ -86,6 +87,9 @@ pkgs.runCommand "afairesi-consumer-contract"
     assert contexts_at("if hook is None:") == {unset, f"{test_id}[set]"}
     PY
     head -c 5 ${latexPackage}/ms.pdf | grep -F '%PDF-'
+    test -f ${latexPackage}/installed
+    ${overridden.apps.${system}.nix-library.program} > published
+    printf '%s\n' nix-library ${pkgs.writeText "different-name" ""} | cmp - published
     test ! -e ${pythonLibrary}/bin
     test "$(cat ${pythonLibrary}/install-hooks)" = prepost
     PYTHONPATH=${pythonLibrary}/${pkgs.python3.sitePackages} ${pkgs.python3}/bin/python -c 'from example import main; assert callable(main)'

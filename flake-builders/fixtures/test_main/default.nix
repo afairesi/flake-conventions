@@ -4,7 +4,7 @@
   system,
   ...
 }:
-inputs.afairesi.lib.mkLean4Package {
+inputs.flake-conventions.lib.mkLean4Package {
   inherit pkgs;
   executable = false;
   meta.description = "Lean library consumer contract";

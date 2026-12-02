@@ -7,7 +7,7 @@ let
   consumer =
     inputs.self.lib.mkFlake {
       inputs = {
-        afairesi = inputs.self;
+        flake-conventions = inputs.self;
         self = consumer;
       };
       nixpkgs = {
@@ -36,11 +36,13 @@ let
   };
   overridden = inputs.self.lib.mkFlake {
     inputs = {
-      afairesi = inputs.self;
+      flake-conventions = inputs.self;
       self = overridden // {
         packages.${system} = {
           example = overriddenPackage;
-          nix-library = pkgs.writeText "different-name" "";
+          nix-library = (pkgs.writeText "different-name" "").overrideAttrs {
+            passthru.publishScript = pkgs.writeText "publish.sh" ''printf '%s\n' "$@"'';
+          };
         };
         inherit (consumer) outPath;
       };

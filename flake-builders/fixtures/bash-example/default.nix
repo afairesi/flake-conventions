@@ -1,5 +1,5 @@
 { inputs, pkgs, ... }:
-inputs.afairesi.lib.mkBashPackage {
+inputs.flake-conventions.lib.mkBashPackage {
   inherit pkgs;
   runtimeEnv.GREETING = "two words";
   runtimeInputs = [ pkgs.hello ];
