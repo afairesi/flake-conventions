@@ -34,10 +34,7 @@ let
 in
 {
   testAppsExposePackagesWithRuntimeHooksAndTheirMetadata = check true (
-    builtins.attrNames apps == [
-      "example"
-      "lean-example"
-    ]
+    builtins.attrNames apps == [ "example" ]
     && apps.example.type == "app"
     && apps.example.meta == packages.example.meta
     && apps.example.meta.description == "Afairesi consumer contract example"
@@ -47,12 +44,11 @@ in
       overridden.apps.${system}.example.meta.description;
   testBuildersDeclareTheirPackageKind =
     check
-      [ "python" "bash" "html" "lean4" ]
+      [ "python" "bash" "html" ]
       [
         packages.example.afairesiKind
         packages.bash-example.afairesiKind
         htmlPackage.afairesiKind
-        packages.lean-example.afairesiKind
       ];
   testChecksIncludeTheFormatterAndAllPackages = check true (
     checks.formatter == consumer.formatter.${system}.passthru.tests.check
@@ -106,28 +102,6 @@ in
         host.config.networking.hostName
       ];
   testHtmlPackagesPreserveTheSuppliedDescription = check "Source listing" htmlPackage.meta.description;
-  testLibrariesHaveNoMainProgram =
-    check
-      [ false false ]
-      [
-        (pythonLibrary.meta ? mainProgram)
-        (packages.test_main.meta ? mainProgram)
-      ];
-  testLibraryBuildersRejectRuntimeHooks =
-    check
-      [ false false ]
-      [
-        (accepts inputs.self.lib.mkPythonPackage {
-          executable = false;
-          runtimeHook = "echo invalid";
-          src = ./fixtures/example;
-        })
-        (accepts inputs.self.lib.mkLean4Package {
-          executable = false;
-          runtimeHook = "echo invalid";
-          src = ./fixtures/lean-example;
-        })
-      ];
   testNativePackagesHaveNoFrameworkKind =
     check
       [ false false ]
@@ -147,16 +121,7 @@ in
   testPackagesWithTestEnvironmentsExposeShellsAndMatchingChecks = check (pkgs.lib.genAttrs [
     "bash-example-test"
     "example-test"
-    "lean-example-test"
-    "test_main-test"
   ] (name: checks."devshell-${name}")) consumer.devShells.${system};
-  testPythonAndLeanExecutablesUseTheirPackageNameAsTheMainProgram =
-    check
-      [ "example" "lean-example" ]
-      [
-        packages.example.meta.mainProgram
-        packages.lean-example.meta.mainProgram
-      ];
   testPythonBuilderRequiresImportableModuleNames = check false (
     pkgs.lib.any (src: accepts inputs.self.lib.mkPythonPackage { inherit src; }) [
       "/invalid/123"
@@ -180,16 +145,19 @@ in
         pkgs.python3Packages.colorama
       ]
   );
+  testPythonExecutableUsesItsPackageNameAsTheMainProgram = check "example" packages.example.meta.mainProgram;
   testPythonLibraryCheckOmitsTheExecutablePath = check false (
     inputs.self.checks.${system}.nix_syntax ? PACKAGE_E2E_EXECUTABLE
   );
-  testRuntimeHooksStayOutsideThePackageBuild =
-    check
-      [ false false ]
-      [
-        (packages.example.drvAttrs ? runtimeHook)
-        (packages.lean-example.drvAttrs ? runtimeHook)
-      ];
+  testPythonLibraryHasNoMainProgram = check false (pythonLibrary.meta ? mainProgram);
+  testPythonLibraryRejectsRuntimeHooks = check false (
+    accepts inputs.self.lib.mkPythonPackage {
+      executable = false;
+      runtimeHook = "echo invalid";
+      src = ./fixtures/example;
+    }
+  );
+  testRuntimeHooksStayOutsideThePackageBuild = check false (packages.example.drvAttrs ? runtimeHook);
   testSuiteChecksRequireAPackageWithAMatchingSuite =
     check
       [ true false false false ]

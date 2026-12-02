@@ -41,7 +41,6 @@ let
     postInstall = ''touch "$out/installed"'';
     src = ./fixtures/example;
   };
-  leanLibrary = consumer.packages.${system}.test_main;
   lintTool = (import ./main.nix inputs).lint {
     inherit pkgs;
     self = consumer;
@@ -57,8 +56,6 @@ pkgs.runCommand "afairesi-consumer-contract"
       consumer.checks.${system}.pkgs-python_native-contract
       consumer.checks.${system}.nix-library
       consumer.checks.${system}.nix-tests
-      consumer.checks.${system}.lean-example
-      consumer.checks.${system}.test_main
       consumer.formatter.${system}
       pkgs.git
     ];
@@ -116,7 +113,7 @@ pkgs.runCommand "afairesi-consumer-contract"
     PY
     cmp ${latexPackage.manuscript} ${example}/${example.pythonModule.sitePackages}/example/ms.tex
     mkdir native-source
-    cp -R ${consumer.outPath}/{bash-example,example,lean-example,nix-library,python_native,rust-native} native-source/
+    cp -R ${consumer.outPath}/{bash-example,example,nix-library,python_native,rust-native} native-source/
     touch native-source/{flake.nix,flake.lock}
     ${
       (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.flake_layout ]))
@@ -141,11 +138,6 @@ pkgs.runCommand "afairesi-consumer-contract"
     AFAIRESI_CONSUMER_FAIL=1 ${consumer.apps.${system}.example.program} > failed-output || status=$?
     test "$status" = 23
     test ! -s failed-output
-    expected=$(printf '%s\n' '42:resource:loaded' 'two words' '--flag')
-    actual=$(${consumer.apps.${system}.lean-example.program} 'two words' --flag)
-    test "$actual" = "$expected"
-    test ! -e ${leanLibrary}/bin
-    cmp ${leanLibrary.src}/test_main.lean ${leanLibrary}/test_main.lean
     cp -R ${consumer.outPath} formatted
     chmod -R u+w formatted
     cd formatted
@@ -166,8 +158,6 @@ pkgs.runCommand "afairesi-consumer-contract"
     for name in orphan unavailable python_native; do
       if ${lintTool}/bin/treefmt --formatters "ty-$name" flake.nix > selection.log 2>&1; then exit 1; fi
       grep -F "formatter ty-$name not found in config" selection.log
-      if treefmt --formatters "lean4-$name" flake.nix > selection.log 2>&1; then exit 1; fi
-      grep -F "formatter lean4-$name not found in config" selection.log
     done
     mkdir -p supporting fixtures
     printf '%s\n' 'locals { value="hello" }' > supporting/main.tf
@@ -289,38 +279,5 @@ pkgs.runCommand "afairesi-consumer-contract"
       exit 1
     fi
     cmp expected-broken.nix supporting/broken.nix
-    printf '%s\n' '-- ordinary explanation' >> lean-example/main.lean
-    sed -i 's/$/\r/' lean-example/main.lean
-    mkdir -p lean-example/Nested
-    printf '%s\n' '/-- A supporting constant. -/' 'def extra:Nat:=42' > lean-example/Nested/Extra.lean
-    treefmt --no-cache {lean-example,test_main}/{main,test_main}.lean lean-example/Nested/Extra.lean
-    treefmt --no-cache --fail-on-change {lean-example,test_main}/{main,test_main}.lean lean-example/Nested/Extra.lean
-    printf '%s\n' '/-- A supporting constant. -/' 'def extra : Nat :=' '  42' | cmp - lean-example/Nested/Extra.lean
-    grep -F -- '-- lean-fmt: ignore[FMT005]' lean-example/main.lean
-    grep -F 'ordinary explanation' lean-example/main.lean
-    grep -F 'set_option linter.missingDocs false in' test_main/main.lean
-    cp test_main/main.lean expected-main.lean
-    cp ${consumer.outPath}/test_main/main.lean test_main/main.lean
-    printf '%s\n' 'import MissingFormatterDependency' > test_main/test_main.lean
-    if treefmt --no-cache test_main/{main,test_main}.lean > format-failure.log 2>&1; then
-      exit 1
-    fi
-    cmp expected-main.lean test_main/main.lean
-    cp ${consumer.outPath}/test_main/main.lean test_main/main.lean
-    cat > test_main/test_main.lean <<'LEAN'
-    #eval show IO Unit from do
-      let some target ← IO.getEnv "AFAIRESI_EDIT_TARGET"
-        | throw (IO.userError "missing edit target")
-      let marker := System.FilePath.mk (target ++ ".edited")
-      unless ← marker.pathExists do
-        IO.FS.writeFile marker ""
-        IO.FS.writeFile target "-- concurrent edit\n"
-    LEAN
-    printf '%s\n' '-- concurrent edit' > expected-edit.lean
-    status=0
-    AFAIRESI_EDIT_TARGET="$PWD/test_main/main.lean" \
-      treefmt --no-cache test_main/{main,test_main}.lean > concurrent-format.log 2>&1 || status=$?
-    cmp expected-edit.lean test_main/main.lean
-    test "$status" -ne 0
     mkdir -p $out
   ''

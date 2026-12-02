@@ -117,18 +117,7 @@ let
             ];
             priority = 1;
           };
-        }
-        // pkgs.lib.genAttrs' ((packageNamesByKind self system).lean4 or [ ]) (name: {
-          name = "lean4-${name}";
-          value = {
-            command = mkLean4Tool {
-              inherit pkgs;
-              packageDrv = self.packages.${system}.${name};
-              packageName = name;
-            };
-            includes = [ "${name}/*.lean" ];
-          };
-        });
+        };
       };
     };
   layoutCheck =
@@ -151,27 +140,6 @@ let
       PY
       touch "$out"
     '';
-  leanFmt =
-    { pkgs }:
-    let
-      inherit (pkgs.lean4) version;
-      hashes = {
-        "4.35.0" = "sha256-jIgeAE5km36uFre/EPymroFNSt2ixM7v7qrM13QBD7g=";
-        "4.36.0" = "sha256-o3UtT/JfTLNUmWk2tlafpRoT66p8Pl4MtLe9y1i7Ei0=";
-      };
-    in
-    pkgs.leanPackages.buildLakePackage {
-      inherit version;
-      isLibrary = false;
-      meta.mainProgram = "lean-fmt";
-      pname = "lean-fmt";
-      src = pkgs.fetchFromGitHub {
-        hash = hashes.${version};
-        owner = "jcreinhold";
-        repo = "lean-fmt";
-        rev = "v${version}";
-      };
-    };
   lint =
     { pkgs, self }:
     let
@@ -329,33 +297,9 @@ let
               includes = [ "${name}/*.py" ];
             };
           }
-        )
-        // pkgs.lib.genAttrs' (packageNames.lean4 or [ ]) (name: {
-          name = "lean4-${name}";
-          value = {
-            command = mkLean4Tool {
-              inherit pkgs;
-              check = true;
-              packageDrv = self.packages.${system}.${name};
-              packageName = name;
-            };
-            includes = [ "${name}/*.lean" ];
-          };
-        });
+        );
       };
     };
-  mkArtifactPackage =
-    arguments@{
-      name,
-      pkgs,
-      src,
-      ...
-    }:
-    pkgs.runCommand name (builtins.removeAttrs arguments [
-      "pkgs"
-      "name"
-      "src"
-    ]) ''bash ${src + "/build.sh"} "$out"'';
   mkBashPackage =
     arguments@{ pkgs, src, ... }:
     pkgs.writeShellApplication (
@@ -372,26 +316,6 @@ let
         text = builtins.readFile (src + "/main.sh");
       }
     );
-  mkDerivationPackage = mkNative (
-    {
-      pkgs,
-      stdenv ? pkgs.stdenvNoCC,
-      ...
-    }:
-    stdenv.mkDerivation
-  );
-  mkFetchedFilesPackage =
-    {
-      files,
-      meta ? { },
-      name,
-      passthru ? { },
-      pkgs,
-    }:
-    (pkgs.linkFarmFromDrvs name (map pkgs.fetchurl files)).overrideAttrs (previous: {
-      inherit meta;
-      passthru = (previous.passthru or { }) // passthru;
-    });
   mkFlake =
     {
       inputs,
@@ -416,7 +340,6 @@ let
         lib.genAttrs
           (builtins.concatMap (kind: namesByKind.${system}.${kind} or [ ]) [
             "bash"
-            "lean4"
             "python"
           ])
           (
@@ -541,15 +464,6 @@ let
                   fi
                   touch "$out"
                 ''
-            ))
-            (lib.genAttrs (testedNames system "lean4" "test_main.lean") (
-              name:
-              mkLean4Check {
-                packageDrv = self.packages.${system}.${name};
-                packageName = name;
-                pkgs = packageSets.${system};
-                testEnvironment = environments.${system}.${name};
-              }
             ))
             (lib.genAttrs (testedNames system "python" "test_main.py") (
               name:
@@ -803,199 +717,6 @@ let
         strictDeps = true;
       }
     );
-  mkLean4Check =
-    {
-      packageDrv,
-      packageName,
-      pkgs,
-      testEnvironment,
-    }:
-    pkgs.runCommand packageName
-      (
-        {
-          buildInputs = [ packageDrv ];
-          nativeBuildInputs = testEnvironment.dependencies ++ [ packageDrv.lean4 ];
-        }
-        // pkgs.lib.optionalAttrs (packageDrv.meta ? mainProgram) {
-          PACKAGE_E2E_EXECUTABLE = pkgs.lib.getExe packageDrv;
-        }
-      )
-      ''
-        cp -R ${packageDrv} source
-        chmod -R u+w source
-        cd source
-        lake lean test_main.lean
-        mkdir -p "$out"
-      '';
-  mkLean4Package =
-    arguments@{
-      executable,
-      pkgs,
-      src,
-      ...
-    }:
-    let
-      lakefile = (pkgs.formats.toml { }).generate "lakefile.toml" {
-        inherit leanOptions;
-        defaultTargets = [ (if executable then pname else library) ];
-        lean_exe = pkgs.lib.optional executable {
-          name = pname;
-          root = module;
-        };
-        lean_lib = [
-          {
-            defaultFacets = [ "static" ];
-            name = library;
-            roots = [ module ];
-          }
-        ];
-        name = pname;
-        require = map (dependency: {
-          name = dependency.lakePackageName or dependency.pname;
-          path = toString dependency;
-        }) leanDeps;
-        srcDir = ".lake/src";
-      };
-      leanDeps = arguments.leanDeps or [ ];
-      leanOptions = {
-        autoImplicit = false;
-        linter = {
-          all = true;
-          coreInternal.internalModule = false;
-        };
-        warningAsError = true;
-      };
-      library = "${pname}_lib";
-      module = "«${pname}»";
-      pname = baseNameOf src;
-    in
-    assert
-      !(arguments ? runtimeHook) || executable || throw "runtimeHook requires an executable package";
-    pkgs.leanPackages.buildLakePackage (
-      {
-        version = "0.0.0";
-      }
-      // builtins.removeAttrs arguments [
-        "pkgs"
-        "executable"
-        "runtimeHook"
-      ]
-      // {
-        inherit pname leanDeps;
-        leanPackageName = module;
-        meta =
-          builtins.removeAttrs (arguments.meta or { }) [ "mainProgram" ]
-          // pkgs.lib.optionalAttrs executable { mainProgram = pname; };
-        passthru =
-          (arguments.passthru or { })
-          // {
-            afairesiKind = "lean4";
-          }
-          // pkgs.lib.optionalAttrs (arguments ? runtimeHook) { inherit (arguments) runtimeHook; };
-        postBuild = ''
-          ${arguments.postBuild or ""}
-          lake --wfail lint --builtin-only
-        '';
-        postPatch = ''
-          ${arguments.postPatch or ""}
-          cp ${lakefile} lakefile.toml
-          mkdir -p .lake/src
-          ln -s ../../main.lean ${pkgs.lib.escapeShellArg ".lake/src/${pname}.lean"}
-          ln -s ../.. ${pkgs.lib.escapeShellArg ".lake/src/${pname}"}
-        '';
-      }
-    );
-  mkLean4Tool =
-    {
-      check ? false,
-      packageDrv,
-      packageName,
-      pkgs,
-    }:
-    let
-      leanPath = pkgs.lib.makeSearchPath ".lake/build/lib/lean" (
-        pkgs.lib.concatMap (
-          dependency: [ dependency ] ++ (dependency.allLeanDeps or [ ])
-        ) testEnvironment.dependencies
-      );
-      testEnvironment = mkTestEnvironment { inherit pkgs packageDrv; };
-    in
-    pkgs.writeShellApplication {
-      name = "lean4-${if check then "check" else "format"}-${packageName}";
-      runtimeInputs = testEnvironment.dependencies ++ [
-        (leanFmt { inherit pkgs; })
-        packageDrv.lean4
-        pkgs.coreutils
-        pkgs.diffutils
-      ];
-      text = ''
-        source_root="$PWD/${packageName}"
-        workspace=$(mktemp -d)
-        trap 'rm -rf "$workspace"' EXIT
-        cp -R ${packageDrv}/. "$workspace"
-        chmod -R u+w "$workspace"
-        printf '%s\n' 'leanprover/lean4:v${packageDrv.lean4.version}' > "$workspace/lean-toolchain"
-        files=()
-        ${pkgs.lib.optionalString (!check) "declare -A original_hashes=()"}
-        for source in "$@"; do
-          relative=$(realpath --relative-to="$source_root" "$source")
-          mkdir -p "$(dirname "$workspace/$relative")"
-          cp "$source" "$workspace/$relative"
-          ${pkgs.lib.optionalString (!check) ''
-            original_hashes["$relative"]=$(sha256sum "$workspace/$relative" | cut -d ' ' -f1)
-          ''}
-          files+=("$relative")
-        done
-        export LEAN_PATH=${pkgs.lib.escapeShellArg leanPath}
-        export LEAN_SYSROOT=${packageDrv.lean4}
-        export LEAN_CC=${pkgs.stdenv.cc}/bin/cc
-        export LAKE_NO_CACHE=1
-        ${pkgs.lib.optionalString (packageDrv.meta ? mainProgram) ''
-          export PACKAGE_E2E_EXECUTABLE=${pkgs.lib.getExe packageDrv}
-        ''}
-      ''
-      + (
-        if check then
-          ''
-            lean-fmt check --root "$workspace" --no-cache --select all "''${files[@]}"
-          ''
-        else
-          ''
-            format_status=0
-            lean-fmt format --root "$workspace" --no-cache "''${files[@]}" || format_status=$?
-            for relative in "''${files[@]}"; do
-              if ! cmp -s "$workspace/$relative" "$source_root/$relative"; then
-                current_hash=$(sha256sum "$source_root/$relative" | cut -d ' ' -f1) || current_hash=""
-                if [ "$current_hash" != "''${original_hashes[$relative]}" ]; then
-                  printf 'File changed while formatting; rerun formatter: %s\n' "$source_root/$relative" >&2
-                  format_status=1
-                  continue
-                fi
-                cp "$workspace/$relative" "$source_root/$relative"
-              fi
-            done
-            exit "$format_status"
-          ''
-      );
-    };
-  mkNative =
-    selectBuilder:
-    context@{ pkgs, pname, ... }:
-    attributes:
-    selectBuilder context (finalAttrs: { inherit pname; } // pkgs.lib.toFunction attributes finalAttrs);
-  mkNpmPackage =
-    { pkgs, pname }:
-    attributes:
-    pkgs.buildNpmPackage (
-      finalAttrs:
-      {
-        inherit pname;
-        inherit (pkgs.importNpmLock) npmConfigHook;
-        inherit (pkgs.lib.importJSON (finalAttrs.src + "/package.json")) version;
-        npmDeps = pkgs.importNpmLock { npmRoot = finalAttrs.src; };
-      }
-      // pkgs.lib.toFunction attributes finalAttrs
-    );
   mkPublishApp = pkgs: script: name: package: {
     inherit (package) meta;
     program = pkgs.lib.getExe (
@@ -1111,49 +832,6 @@ let
         pyproject = false;
       }
     );
-  mkPythonProjectPackage = mkNative (
-    {
-      pkgs,
-      python ? pkgs.python3,
-      ...
-    }:
-    python.pkgs.buildPythonPackage
-  );
-  mkPythonWheelPackage =
-    arguments@{
-      hash,
-      pkgs,
-      pname,
-      python ? pkgs.python3,
-      version,
-      wheelPlatform ? "any",
-      ...
-    }:
-    let
-      src = pkgs.fetchPypi {
-        inherit pname version hash;
-        dist = "py3";
-        format = "wheel";
-        platform = wheelPlatform;
-        python = "py3";
-      };
-    in
-    python.pkgs.buildPythonPackage (
-      {
-        pythonImportsCheck = [ pname ];
-      }
-      // builtins.removeAttrs arguments [
-        "pkgs"
-        "hash"
-        "python"
-        "wheelPlatform"
-      ]
-      // {
-        inherit src;
-        format = "wheel";
-      }
-    );
-  mkRustPackage = mkNative ({ pkgs, ... }: pkgs.rustPlatform.buildRustPackage);
   mkTestEnvironment =
     { packageDrv, pkgs }:
     let
@@ -1194,14 +872,6 @@ let
           inherit environment;
           shell = pkgs.mkShell environment;
         };
-      lean4 = {
-        inherit dependencies;
-        shell = pkgs.mkShell {
-          buildInputs = [ packageDrv ];
-          inputsFrom = [ packageDrv ];
-          packages = dependencies ++ [ packageDrv.lean4 ];
-        };
-      };
       python = {
         inherit dependencies python;
         shell = pkgs.mkShell {
@@ -1370,19 +1040,11 @@ in
   inherit lint;
   lib = {
     inherit
-      mkArtifactPackage
       mkBashPackage
-      mkDerivationPackage
-      mkFetchedFilesPackage
       mkFlake
       mkHtmlPackage
       mkLatexPackage
-      mkLean4Package
-      mkNpmPackage
       mkPythonPackage
-      mkPythonProjectPackage
-      mkPythonWheelPackage
-      mkRustPackage
       ;
   };
 }
