@@ -144,7 +144,7 @@ let
     { pkgs, self }:
     let
       inherit (pkgs.stdenv.hostPlatform) system;
-      packageNames = packageNamesByKind self system;
+      pythonPackageNames = (packageNamesByKind self system).python or [ ];
       tflintConfig = pkgs.writeText "tflint.hcl" ''
         plugin "terraform" {
           enabled = true
@@ -228,10 +228,10 @@ let
               "check"
               "--isolated"
               (ruffTarget pkgs)
-              "--config=namespace-packages=${builtins.toJSON (packageNames.python or [ ])}"
+              "--config=namespace-packages=${builtins.toJSON pythonPackageNames}"
               "--no-fix"
               "--extend-select=ALL"
-              "--extend-ignore=W191,E111,E114,E117,D203,D206,D300,Q000,Q001,Q002,Q003,Q004,COM812,COM819"
+              "--extend-ignore=W191,D203,D206,D300,Q000,Q001,Q002,Q003,Q004,COM812,COM819"
               "--per-file-ignores=test_main.py:INP001"
             ];
           };
@@ -268,7 +268,7 @@ let
             includes = [ "*.tf" ];
           };
         }
-        // pkgs.lib.genAttrs' (packageNames.python or [ ]) (
+        // pkgs.lib.genAttrs' pythonPackageNames (
           name:
           let
             environment = mkTestEnvironment {
@@ -414,9 +414,9 @@ let
               _: package: package ? runtimeHook && package.runtimeHook != ""
             ) self.packages.${system}
           )
-        // lib.mapAttrs (
-          name: package: mkPublishApp packageSets.${system} package.publishScript name package
-        ) (lib.filterAttrs (_: package: package ? publishScript) self.packages.${system})
+        // lib.mapAttrs (mkPublishApp packageSets.${system}) (
+          lib.filterAttrs (_: package: package ? publishScript) self.packages.${system}
+        )
       );
       checks = lib.genAttrs systems (
         system:
@@ -468,8 +468,8 @@ let
             (lib.genAttrs (testedNames system "python" "test_main.py") (
               name:
               pythonCheck {
+                inherit name;
                 packageDrv = self.packages.${system}.${name};
-                packageName = name;
                 pkgs = packageSets.${system};
                 testEnvironment = environments.${system}.${name};
               }
@@ -717,7 +717,7 @@ let
         strictDeps = true;
       }
     );
-  mkPublishApp = pkgs: script: name: package: {
+  mkPublishApp = pkgs: name: package: {
     inherit (package) meta;
     program = pkgs.lib.getExe (
       pkgs.writeShellApplication {
@@ -727,7 +727,7 @@ let
           pkgs.gitMinimal
           pkgs.nix
         ];
-        text = "exec ${pkgs.runtimeShell} ${script} ${pkgs.lib.escapeShellArg name} ${package}";
+        text = "exec ${pkgs.runtimeShell} ${package.publishScript} ${pkgs.lib.escapeShellArg name} ${package}";
       }
     );
     type = "app";
@@ -837,9 +837,7 @@ let
     let
       dependencies = pkgs.lib.concatMap (name: packageDrv.${name} or [ ]) [
         "buildInputs"
-        "checkInputs"
         "nativeBuildInputs"
-        "nativeCheckInputs"
         "propagatedBuildInputs"
         "propagatedNativeBuildInputs"
       ];
@@ -932,8 +930,8 @@ let
     );
   pythonCheck =
     {
+      name,
       packageDrv,
-      packageName,
       pkgs,
       testEnvironment,
     }:
@@ -994,7 +992,7 @@ let
         coverage.process_startup()
       '';
     in
-    pkgs.runCommand "${packageName}-coverage"
+    pkgs.runCommand "${name}-coverage"
       (
         {
           inherit (packageDrv) src;

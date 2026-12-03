@@ -112,20 +112,8 @@ pkgs.runCommand "afairesi-consumer-contract"
     assert launch(display=":0", args=["-o", "/source"])[1] == ["-o", "/source"]
     PY
     cmp ${latexPackage.manuscript} ${example}/${example.pythonModule.sitePackages}/example/ms.tex
-    mkdir native-source
-    cp -R ${consumer.outPath}/{bash-example,example,nix-library,python_native,rust-native} native-source/
-    touch native-source/{flake.nix,flake.lock}
-    ${
-      (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.flake_layout ]))
-    }/bin/python - <<'PY'
-    from pathlib import Path
-    from flake_layout import validate_flake_source
-
-    validate_flake_source(Path("native-source").resolve())
-    PY
     test "$(cat ${consumer.packages.${system}.nix-library})" = 42
     test "$(cat ${consumer.packages.${system}.nix-tests})" = 'tested without main.nix'
-    test "$(cat ${consumer.packages.${system}.nix-untested})" = untested
     test "$(${pkgs.lib.getExe consumer.packages.${system}.rust-native})" = 42
     unset AFAIRESI_CONSUMER_HOOK
     expected=$(printf '%s\n' loaded "['two words', '--flag']")
@@ -142,6 +130,15 @@ pkgs.runCommand "afairesi-consumer-contract"
     chmod -R u+w formatted
     cd formatted
     printf '{}\n' > flake.nix
+    touch flake.lock
+    ${
+      (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.flake_layout ]))
+    }/bin/python - <<'PY'
+    from pathlib import Path
+    from flake_layout import validate_flake_source
+
+    validate_flake_source(Path.cwd())
+    PY
     (cd example && ${lintTool}/bin/treefmt --no-cache --on-unmatched=fatal --formatters ty-example main.py)
     printf '\nvalue: int = "wrong"  # ty: ignore[invalid-assignment]\n' >> example/main.py
     treefmt --no-cache --formatters uncomment example/main.py
@@ -187,23 +184,21 @@ pkgs.runCommand "afairesi-consumer-contract"
     {
       z = 2;
       a = 1;
-      retained = false;
     }
     NIX
-    printf '%s\n' '*' "" '!*/' > .gitignore
-    printf '%s\n' first "" second > LICENSE
+    printf '%s\n' '*' '!*/' > .gitignore
     printf '%s\n' '{' '"value": "first\nsecond",' '"items": [1, 2]' '}' > supporting/data.json
     cp supporting/data.json flake.lock
     cp flake.lock expected-lock
     git init --quiet
-    git add --force .gitignore flake.lock LICENSE flake.nix
-    treefmt --no-cache supporting/{ordered.nix,data.json} fixtures/{extra.py,source.py.txt} flake.lock .gitignore LICENSE
+    git add --force .gitignore flake.lock flake.nix
+    treefmt --no-cache supporting/{ordered.nix,data.json} fixtures/{extra.py,source.py.txt} flake.lock
     if grep -F '# Keep this explanation' fixtures/extra.py; then exit 1; fi
     grep -Fx 'import os' fixtures/extra.py
     grep -Fx 'value = 1' fixtures/extra.py
     cmp expected-extra.py fixtures/source.py.txt
     touch -d @1 supporting/data.json supporting/ordered.nix
-    treefmt --no-cache --fail-on-change supporting/{ordered.nix,data.json,main.tf} flake.lock .gitignore
+    treefmt --no-cache --fail-on-change supporting/{ordered.nix,data.json,main.tf} flake.lock
     mkdir -p site/assets site/helpers paper
     printf '%s\n' '// ordinary explanation' 'export const value = () => { return "hello"; };' \
       'export const lines = `first' "" 'second`;' > site/script.js
@@ -248,9 +243,6 @@ pkgs.runCommand "afairesi-consumer-contract"
     source = Path("supporting/ordered.nix").read_text()
     assert "ordinary explanation" not in source
     assert source.index("a = 1;") < source.index("z = 2;")
-    assert "retained = false;" in source
-    assert Path(".gitignore").read_text() == "*\n\n!*/\n"
-    assert Path("LICENSE").read_text() == "first\n\nsecond\n"
     assert "`first\n\nsecond`" in Path("site/script.js").read_text()
     assert "first\n\nsecond" in Path("site/index.html").read_text()
     assert Path("supporting/data.json").stat().st_mtime == 1

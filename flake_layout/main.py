@@ -18,7 +18,6 @@ BUILDER_KINDS = {
     "mkBashPackage": "bash",
     "mkHtmlPackage": "html",
     "mkLatexPackage": "latex",
-    "mkLean4Package": "lean4",
     "mkPythonPackage": "python",
 }
 PACKAGE_MAIN_FILES = {
@@ -26,13 +25,11 @@ PACKAGE_MAIN_FILES = {
     "generic": "main.nix",
     "html": "index.html",
     "latex": "ms.tex",
-    "lean4": "main.lean",
     "python": "main.py",
 }
 PACKAGE_TEST_FILES = {
     "bash": "test_main.bats",
     "generic": "test_main.nix",
-    "lean4": "test_main.lean",
     "python": "test_main.py",
 }
 ROOT_FILES = ("flake.lock", "flake.nix")
@@ -109,7 +106,6 @@ def _package_kind(document: nix_syntax.Document) -> str:
         if (
             attrs is not None
             and (parts := nix_syntax.static_attrpath(document, attrs)) is not None
-            and parts
         ):
             return BUILDER_KINDS.get(parts[-1], "generic")
     return "generic"

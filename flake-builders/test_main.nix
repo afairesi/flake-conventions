@@ -10,10 +10,10 @@ let
     overridden
     pythonLibrary
     ;
-  accepts =
-    builder: attributes:
+  acceptsPythonPackage =
+    attributes:
     (builtins.tryEval (
-      builder (
+      inputs.self.lib.mkPythonPackage (
         {
           inherit pkgs;
           executable = true;
@@ -123,16 +123,14 @@ in
     "example-test"
   ] (name: checks."devshell-${name}")) consumer.devShells.${system};
   testPythonBuilderRequiresImportableModuleNames = check false (
-    pkgs.lib.any (src: accepts inputs.self.lib.mkPythonPackage { inherit src; }) [
+    pkgs.lib.any (src: acceptsPythonPackage { inherit src; }) [
       "/invalid/123"
       "/invalid/class"
     ]
   );
-  testPythonBuilderReservesThePackageInitializer = check false (
-    accepts inputs.self.lib.mkPythonPackage {
-      src = ./fixtures/python_native;
-    }
-  );
+  testPythonBuilderReservesThePackageInitializer = check false (acceptsPythonPackage {
+    src = ./fixtures/python_native;
+  });
   testPythonCheckDependenciesAreAvailableToChecksAndShells = check true (
     pkgs.lib.all
       (
@@ -141,7 +139,7 @@ in
         && builtins.elem input overridden.devShells.${system}.example-test.nativeBuildInputs
       )
       [
-        pkgs.python3Packages.six
+        pkgs.hello
         pkgs.python3Packages.colorama
       ]
   );
@@ -150,13 +148,11 @@ in
     inputs.self.checks.${system}.nix_syntax ? PACKAGE_E2E_EXECUTABLE
   );
   testPythonLibraryHasNoMainProgram = check false (pythonLibrary.meta ? mainProgram);
-  testPythonLibraryRejectsRuntimeHooks = check false (
-    accepts inputs.self.lib.mkPythonPackage {
-      executable = false;
-      runtimeHook = "echo invalid";
-      src = ./fixtures/example;
-    }
-  );
+  testPythonLibraryRejectsRuntimeHooks = check false (acceptsPythonPackage {
+    executable = false;
+    runtimeHook = "echo invalid";
+    src = ./fixtures/example;
+  });
   testRuntimeHooksStayOutsideThePackageBuild = check false (packages.example.drvAttrs ? runtimeHook);
   testSuiteChecksRequireAPackageWithAMatchingSuite =
     check
@@ -164,7 +160,7 @@ in
       [
         (checks ? example)
         (checks ? orphan)
-        (checks ? nix-untested)
+        (checks ? rust-native)
         (checks ? python_native)
       ];
   testUnsupportedPackagesAreAbsentFromBothPackagesAndChecks =

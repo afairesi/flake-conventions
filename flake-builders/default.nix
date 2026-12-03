@@ -13,8 +13,7 @@ pkgs.stdenvNoCC.mkDerivation {
   dontBuild = true;
   installPhase = ''
     runHook preInstall
-    mkdir -p "$out"
-    cp main.nix "$out/"
+    install -Dm644 main.nix "$out/main.nix"
     runHook postInstall
   '';
   meta.description = "Nix library for Afairesi packages, checks, formatters, and hosts";
@@ -24,6 +23,9 @@ pkgs.stdenvNoCC.mkDerivation {
   // pkgs.lib.optionalAttrs (consumer.checks.${system} ? exampleVm) {
     inherit (consumer.checks.${system}) exampleVm;
   };
-  src = ./.;
+  src = pkgs.lib.fileset.toSource {
+    fileset = ./main.nix;
+    root = ./.;
+  };
   version = "0.0.0";
 }

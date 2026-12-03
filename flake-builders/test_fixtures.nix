@@ -50,11 +50,11 @@ let
     systems = [ system ];
   };
   overriddenPackage = consumer.packages.${system}.example.overridePythonAttrs (attributes: {
-    checkInputs = [ pkgs.python3Packages.six ];
+    checkInputs = [ pkgs.python3Packages.colorama ];
     meta = (builtins.removeAttrs attributes.meta [ "description" ]) // {
       mainProgram = "renamed";
     };
-    nativeCheckInputs = [ pkgs.python3Packages.colorama ];
+    nativeCheckInputs = [ pkgs.hello ];
     passthru = attributes.passthru // {
       tests.unavailable = pkgs.runCommand "excluded-check" {
         meta.badPlatforms = [ system ];
