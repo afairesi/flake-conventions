@@ -318,6 +318,7 @@ let
     );
   mkFlake =
     {
+      artifacts ? null,
       inputs,
       nixpkgs ? { },
       systems ? [
@@ -328,6 +329,25 @@ let
     }:
     let
       inherit (repositoryInputs) self;
+      artifactPackages = if artifacts == null then { } else artifacts.packages;
+      buildPackage =
+        system: pname:
+        let
+          package = lib.callPackageWith {
+            inherit system pname pkgs;
+            inputs = repositoryInputs;
+          } (source + "/${pname}/default.nix") { };
+          pkgs = packageSets.${system};
+        in
+        if builtins.hasAttr pname artifactPackages then
+          import ./artifact.nix {
+            inherit package pkgs;
+            inherit (artifacts) repository;
+            files = artifactPackages.${pname};
+            name = pname;
+          }
+        else
+          package;
       discover =
         marker:
         builtins.attrNames (
@@ -546,17 +566,11 @@ let
               lib.filterAttrs (_: package: (package.afairesiKind or "generic") == "python") packages
             )
           );
-          packages = supported system (
-            lib.genAttrs packageNames (
-              pname:
-              lib.callPackageWith {
-                inherit system pname;
-                inputs = repositoryInputs;
-                pkgs = packageSets.${system};
-              } (source + "/${pname}/default.nix") { }
-            )
-          );
+          packages = supported system (lib.genAttrs packageNames (buildPackage system));
         in
+        assert lib.assertMsg (lib.all (name: builtins.elem name packageNames) (
+          builtins.attrNames artifactPackages
+        )) "Unknown package in artifacts.packages";
         assert lib.assertMsg (
           builtins.length (lib.unique moduleNames) == builtins.length moduleNames
         ) "Afairesi Python packages have colliding installed module names";

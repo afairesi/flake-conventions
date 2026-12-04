@@ -11,6 +11,24 @@ let
     pythonLibrary
     overridden
     ;
+  artifact = import ./artifact.nix {
+    inherit pkgs;
+    files = [ "result.txt" ];
+    name = "fixture";
+    package = pkgs.stdenvNoCC.mkDerivation {
+      dontUnpack = true;
+      installPhase = ''
+        mkdir -p "$out/bin"
+        cp ${pkgs.writeShellScript "fixture" ''
+          if [[ $# -gt 0 ]]; then printf '%s\n' "$@"; exit; fi
+          if [[ ! -v SKIP_RESULT ]]; then printf '%s\n' recorded > "$FLAKE_ARTIFACT_DIR/result.txt"; fi
+        ''} "$out/bin/fixture"
+      '';
+      meta.mainProgram = "fixture";
+      name = "fixture";
+    };
+    repository = "example.invalid/team/project";
+  };
   failedCheck = pkgs.testers.testBuildFailure' {
     drv = overriddenCheck.overrideAttrs {
       src = pkgs.writeTextDir "test_main.py" ''
@@ -61,6 +79,17 @@ pkgs.runCommand "afairesi-consumer-contract"
     ];
   }
   ''
+    (
+      mkdir -p "artifact checkout/fixture"
+      cd "artifact checkout"
+      git init -q
+      git remote add origin https://example.invalid/team/project.git
+      cd fixture
+      if SKIP_RESULT=1 ${pkgs.lib.getExe artifact}; then exit 1; fi
+      ${pkgs.lib.getExe artifact}
+      test "$(cat tmp/result.txt)" = recorded
+      test "$(${pkgs.lib.getExe artifact} 'relative input.md')" = 'relative input.md'
+    )
     test -s ${overriddenCheck}/html/index.html
     ${pkgs.python3}/bin/python - <<'PY'
     import json
