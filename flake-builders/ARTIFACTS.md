@@ -5,9 +5,12 @@ Declare each package that generates files for the user in its repository's `mkFl
 ```nix
 artifacts = {
   repository = "github.com/owner/project";
+  otherPackages = [ "webapp" ];
   packages.film = [ "film.mp4" ];
 };
 ```
+
+Once a flake declares `artifacts`, evaluation requires every discovered package to appear exactly once. List services, libraries and other commands in `otherPackages`. Adding a package without classifying it fails evaluation.
 
 The packaged executable sets `FLAKE_ARTIFACT_DIR` to `<checkout>/<package>/tmp` and creates the directory. Read this environment variable when choosing output paths, including optional exports. Running from a Git checkout with the matching origin uses that checkout. Running elsewhere uses the declared location under the home directory. Relative input arguments still resolve from the caller's current directory.
 

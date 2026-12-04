@@ -24,6 +24,24 @@ let
   apps = consumer.apps.${system};
   check = expected: expr: { inherit expected expr; };
   checks = consumer.checks.${system};
+  classify =
+    otherPackages:
+    let
+      sample = inputs.self.lib.mkFlake {
+        artifacts = {
+          inherit otherPackages;
+          repository = "example.invalid/team/project";
+        };
+        inputs = {
+          flake-conventions = inputs.self;
+          self = sample // {
+            inherit (consumer) outPath;
+          };
+        };
+        systems = [ system ];
+      };
+    in
+    (builtins.tryEval (builtins.attrNames sample.packages.${system})).success;
   empty = inputs.self.lib.mkFlake {
     inputs.self = empty // {
       outPath = consumer.outPath + "/unavailable";
@@ -42,6 +60,20 @@ in
   testAppsWithoutADescriptionUseRunFollowedByThePackageName =
     check "Run example"
       overridden.apps.${system}.example.meta.description;
+  testArtifactDeclarationsRequireEveryPackageExactlyOnce =
+    let
+      names = builtins.filter (n: builtins.pathExists (consumer.outPath + "/${n}/default.nix")) (
+        builtins.attrNames (builtins.readDir consumer.outPath)
+      );
+    in
+    check
+      [ true false false false ]
+      [
+        (classify names)
+        (classify (builtins.tail names))
+        (classify (names ++ [ "absent" ]))
+        (classify (names ++ names))
+      ];
   testBuildersDeclareTheirPackageKind =
     check
       [ "python" "bash" "html" ]

@@ -12,5 +12,20 @@
     let
       inherit (import ./flake-builders/main.nix inputs) lib;
     in
-    lib.mkFlake { inherit inputs; } // { inherit lib; };
+    lib.mkFlake {
+      inherit inputs;
+      artifacts = {
+        otherPackages = [
+          "flake-builders"
+          "flake_layout"
+          "nix_syntax"
+          "normalize-nix-bindings"
+          "uncomment"
+        ];
+        repository = "github.com/afairesi/flake-conventions";
+      };
+    }
+    // {
+      inherit lib;
+    };
 }

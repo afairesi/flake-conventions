@@ -329,7 +329,7 @@ let
     }:
     let
       inherit (repositoryInputs) self;
-      artifactPackages = if artifacts == null then { } else artifacts.packages;
+      artifactPackages = if artifacts == null then { } else artifacts.packages or { };
       buildPackage =
         system: pname:
         let
@@ -348,6 +348,9 @@ let
           }
         else
           package;
+      classified =
+        builtins.attrNames artifactPackages
+        ++ (if artifacts == null then [ ] else artifacts.otherPackages or [ ]);
       discover =
         marker:
         builtins.attrNames (
@@ -568,9 +571,14 @@ let
           );
           packages = supported system (lib.genAttrs packageNames (buildPackage system));
         in
-        assert lib.assertMsg (lib.all (name: builtins.elem name packageNames) (
-          builtins.attrNames artifactPackages
-        )) "Unknown package in artifacts.packages";
+        assert lib.assertMsg (artifacts == null || lib.sort builtins.lessThan classified == packageNames) (
+          "Classify each package once in artifacts.packages or artifacts.otherPackages. "
+          + "Missing: ${builtins.toJSON (lib.subtractLists classified packageNames)}; "
+          + "unknown: ${builtins.toJSON (lib.subtractLists packageNames classified)}; "
+          + "duplicates: ${
+            builtins.toJSON (lib.filter (n: lib.count (v: v == n) classified > 1) (lib.unique classified))
+          }."
+        );
         assert lib.assertMsg (
           builtins.length (lib.unique moduleNames) == builtins.length moduleNames
         ) "Afairesi Python packages have colliding installed module names";
