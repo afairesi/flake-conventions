@@ -30,7 +30,7 @@ def _run(
     )
 
 
-def test_nested_bindings_flatten_to_a_dotted_path_within_a_linear_visit_budget(
+def test_formatting_must_flatten_nested_bindings_within_a_linear_visit_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bound tree visits so small nested inputs cannot trigger exponential work."""
@@ -45,7 +45,7 @@ def test_nested_bindings_flatten_to_a_dotted_path_within_a_linear_visit_budget(
         raise AssertionError(formatted)
 
 
-def test_formatting_reports_an_invalid_file_and_still_formats_the_next_file(
+def test_formatting_must_report_an_invalid_file_and_continue_with_the_next_file(
     tmp_path: Path,
 ) -> None:
     """Preserve invalid input while reporting it and formatting subsequent files."""
@@ -86,7 +86,7 @@ def _evaluate(source: str) -> subprocess.CompletedProcess[str]:
         max_size=12,
     ),
 )
-def test_formatting_integer_bindings_preserves_their_values_and_stabilizes_in_one_pass(
+def test_formatting_must_preserve_integer_values_and_stabilize_in_one_pass(
     bindings: dict[str, int],
 ) -> None:
     """Generated bindings retain their Nix value and stabilize after one pass."""
@@ -101,7 +101,7 @@ def test_formatting_integer_bindings_preserves_their_values_and_stabilizes_in_on
         raise AssertionError((source, formatted, result))
 
 
-def test_formatting_sorts_nix_bindings_and_reaches_a_stable_form_in_one_pass(
+def test_formatting_must_sort_bindings_and_reach_a_stable_form_in_one_pass(
     tmp_path: Path,
 ) -> None:
     """Format a batch of expressions in place and verify each result on both runs."""
@@ -174,7 +174,9 @@ def test_formatting_sorts_nix_bindings_and_reaches_a_stable_form_in_one_pass(
         "{ z = { # nested comment\n y = 2; x = 1; }; a = 0; }",
     ],
 )
-def test_formatting_preserves_nix_values_list_order_and_comments(source: str) -> None:
+def test_formatting_must_preserve_nix_values_list_order_and_comments(
+    source: str,
+) -> None:
     """Rewriting preserves the value that Nix evaluates, including list order."""
     rendered = normalize_nix_bindings.format_text(source)
     expected = _evaluate(source)
@@ -198,7 +200,7 @@ def test_formatting_preserves_nix_values_list_order_and_comments(source: str) ->
         ("({ z, a }: z + a) { z = 1; }", "without required argument 'a'"),
     ],
 )
-def test_formatting_preserves_nix_evaluation_errors(
+def test_formatting_must_preserve_nix_evaluation_errors(
     source: str,
     diagnostic: str,
 ) -> None:

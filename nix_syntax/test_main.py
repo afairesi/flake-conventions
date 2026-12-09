@@ -9,7 +9,7 @@ import nix_syntax
 
 
 @given(st.binary(max_size=4096))
-def test_parsing_preserves_source_bytes_in_the_document_or_raises_a_nix_syntax_error(
+def test_nix_parser_must_preserve_source_bytes_or_raise_a_syntax_error(
     source: bytes,
 ) -> None:
     """Arbitrary bytes produce a document or the documented syntax error."""
@@ -26,7 +26,7 @@ def test_parsing_preserves_source_bytes_in_the_document_or_raises_a_nix_syntax_e
     [(b"{\n  x = 1;", "2:9"), (b"[ 1 2 ) ]", "1:7")],
     ids=["missing-closing-brace", "unexpected-parenthesis"],
 )
-def test_nix_syntax_errors_report_the_file_line_and_column(
+def test_nix_parser_must_report_the_file_line_and_column_of_a_syntax_error(
     source: bytes, location: str
 ) -> None:
     """Locate both a missing token and an unexpected token in the source."""
@@ -45,7 +45,7 @@ def test_nix_syntax_errors_report_the_file_line_and_column(
         ('""', ""),
     ],
 )
-def test_quoted_strings_decode_escapes_and_newlines_at_the_selected_source_position(
+def test_quoted_strings_must_decode_escapes_and_newlines_at_the_selected_position(
     literal: str, expected: str
 ) -> None:
     """Read the literal at its UTF-8 byte offset using Nix escape and newline rules."""
@@ -56,7 +56,7 @@ def test_quoted_strings_decode_escapes_and_newlines_at_the_selected_source_posit
 
 
 @pytest.mark.parametrize("source", ['"${undefined}"', "42", "''indented''"])
-def test_literal_inspection_reads_only_double_quoted_strings_without_interpolation(
+def test_literal_inspection_must_read_only_double_quoted_strings_without_interpolation(
     source: str,
 ) -> None:
     """Leave interpolations and other expression types unresolved."""
@@ -66,7 +66,7 @@ def test_literal_inspection_reads_only_double_quoted_strings_without_interpolati
 
 
 @pytest.mark.parametrize("value", ['a"b', "a\\b", "\r\n\t", "café", "${name}", ""])
-def test_quoting_a_value_preserves_its_text_and_keeps_interpolation_literal(
+def test_string_quoting_must_preserve_text_and_keep_interpolation_literal(
     value: str,
 ) -> None:
     """Encode a string as Nix source and read the same literal back."""
@@ -86,7 +86,7 @@ def test_quoting_a_value_preserves_its_text_and_keeps_interpolation_literal(
         ("let a = b; b = a; in a", None),
     ],
 )
-def test_package_aliases_resolve_locally_while_parameters_and_cycles_stay_unresolved(
+def test_package_aliases_must_resolve_locals_and_leave_parameters_and_cycles_unresolved(
     source: str, expected: str | None
 ) -> None:
     """Inspect a package result without evaluating its Nix expression."""

@@ -51,16 +51,16 @@ let
   packages = consumer.packages.${system};
 in
 {
-  testAppsExposePackagesWithRuntimeHooksAndTheirMetadata = check true (
+  testAppsMustExposePackagesWithRuntimeHooksAndTheirMetadata = check true (
     builtins.attrNames apps == [ "example" ]
     && apps.example.type == "app"
     && apps.example.meta == packages.example.meta
     && apps.example.meta.description == "Afairesi consumer contract example"
   );
-  testAppsWithoutADescriptionUseRunFollowedByThePackageName =
+  testAppsMustUseRunFollowedByThePackageNameWhenADescriptionIsMissing =
     check "Run example"
       overridden.apps.${system}.example.meta.description;
-  testArtifactDeclarationsRequireEveryPackageExactlyOnce =
+  testArtifactDeclarationsMustIncludeEveryPackageExactlyOnce =
     let
       names = builtins.filter (n: builtins.pathExists (consumer.outPath + "/${n}/default.nix")) (
         builtins.attrNames (builtins.readDir consumer.outPath)
@@ -74,19 +74,7 @@ in
         (classify (names ++ [ "absent" ]))
         (classify (names ++ names))
       ];
-  testBuildersDeclareTheirPackageKind =
-    check
-      [ "python" "bash" "html" ]
-      [
-        packages.example.afairesiKind
-        packages.bash-example.afairesiKind
-        htmlPackage.afairesiKind
-      ];
-  testChecksIncludeTheFormatterAndAllPackages = check true (
-    checks.formatter == consumer.formatter.${system}.passthru.tests.check
-    && pkgs.lib.all (name: checks."pkgs-${name}" == packages.${name}) (builtins.attrNames packages)
-  );
-  testEmptyRepositoriesExposeOnlyRepositoryChecksAndAFormatter =
+  testChecksMustExposeOnlyRepositoryChecksAndAFormatterForAnEmptyRepository =
     check
       {
         apps = { };
@@ -108,10 +96,15 @@ in
         packages = empty.packages.${system};
         shells = empty.devShells.${system};
       };
-  testEveryPackageSystemHasAFormatter = check (builtins.attrNames consumer.packages) (
+  testChecksMustIncludeTheFormatterAndAllPackages = check true (
+    checks.formatter == consumer.formatter.${system}.passthru.tests.check
+    && pkgs.lib.all (name: checks."pkgs-${name}" == packages.${name}) (builtins.attrNames packages)
+  );
+  testFormatterMustBeAvailableOnEveryPackageSystem = check (builtins.attrNames consumer.packages) (
     builtins.attrNames consumer.formatter
   );
-  testHostAndVmChecksUseTheHostPlatform =
+  testHTMLPackagesMustPreserveTheSuppliedDescription = check "Source listing" htmlPackage.meta.description;
+  testHostAndVMChecksMustUseTheHostPlatform =
     check
       [
         (system == "x86_64-linux")
@@ -121,7 +114,7 @@ in
         (checks ? nixos-example)
         (checks ? exampleVm)
       ];
-  testHostsReceiveConsumerConfigurationAndOverlays =
+  testHostsMustReceiveConsumerConfigurationAndOverlays =
     let
       host = consumer.nixosConfigurations.example;
     in
@@ -133,37 +126,40 @@ in
         host.pkgs.afairesiContract
         host.config.networking.hostName
       ];
-  testHtmlPackagesPreserveTheSuppliedDescription = check "Source listing" htmlPackage.meta.description;
-  testNativePackagesHaveNoFrameworkKind =
+  testNativePackagesMustHaveNoFrameworkKind =
     check
       [ false false ]
       [
         (packages.python_native ? afairesiKind)
         (packages.rust-native ? afairesiKind)
       ];
-  testPackageBuildersReceiveConsumerConfigurationAndOverlays = check {
+  testPackageBuildersMustDeclareTheirPackageKind =
+    check
+      [ "python" "bash" "html" ]
+      [
+        packages.example.afairesiKind
+        packages.bash-example.afairesiKind
+        htmlPackage.afairesiKind
+      ];
+  testPackageBuildersMustReceiveConsumerConfigurationAndOverlays = check {
     afairesiContract = true;
     allowUnfree = true;
     cudaSupport = true;
   } packages.example.consumerConfig;
-  testPackageChecksExposeSupportedPassthruTestsAndOmitUnavailableOnes = check true (
+  testPackageChecksMustExposeOnlySupportedPassthruTests = check true (
     checks.pkgs-python_native-contract == packages.python_native.passthru.tests.contract
     && !(overridden.checks.${system} ? pkgs-example-unavailable)
   );
-  testPackagesWithTestEnvironmentsExposeShellsAndMatchingChecks = check (pkgs.lib.genAttrs [
-    "bash-example-test"
-    "example-test"
-  ] (name: checks."devshell-${name}")) consumer.devShells.${system};
-  testPythonBuilderRequiresImportableModuleNames = check false (
+  testPythonBuilderMustRequireImportableModuleNames = check false (
     pkgs.lib.any (src: acceptsPythonPackage { inherit src; }) [
       "/invalid/123"
       "/invalid/class"
     ]
   );
-  testPythonBuilderReservesThePackageInitializer = check false (acceptsPythonPackage {
+  testPythonBuilderMustReserveThePackageInitializer = check false (acceptsPythonPackage {
     src = ./fixtures/python_native;
   });
-  testPythonCheckDependenciesAreAvailableToChecksAndShells = check true (
+  testPythonCheckDependenciesMustBeAvailableInChecksAndShells = check true (
     pkgs.lib.all
       (
         input:
@@ -175,18 +171,20 @@ in
         pkgs.python3Packages.colorama
       ]
   );
-  testPythonExecutableUsesItsPackageNameAsTheMainProgram = check "example" packages.example.meta.mainProgram;
-  testPythonLibraryCheckOmitsTheExecutablePath = check false (
+  testPythonExecutableMustUseItsPackageNameAsTheMainProgram = check "example" packages.example.meta.mainProgram;
+  testPythonLibraryMustHaveNoMainProgram = check false (pythonLibrary.meta ? mainProgram);
+  testPythonLibraryMustOmitTheExecutablePathFromItsCheck = check false (
     inputs.self.checks.${system}.nix_syntax ? PACKAGE_E2E_EXECUTABLE
   );
-  testPythonLibraryHasNoMainProgram = check false (pythonLibrary.meta ? mainProgram);
-  testPythonLibraryRejectsRuntimeHooks = check false (acceptsPythonPackage {
+  testPythonLibraryMustRejectRuntimeHooks = check false (acceptsPythonPackage {
     executable = false;
     runtimeHook = "echo invalid";
     src = ./fixtures/example;
   });
-  testRuntimeHooksStayOutsideThePackageBuild = check false (packages.example.drvAttrs ? runtimeHook);
-  testSuiteChecksRequireAPackageWithAMatchingSuite =
+  testRuntimeHooksMustStayOutsideThePackageBuild = check false (
+    packages.example.drvAttrs ? runtimeHook
+  );
+  testSuiteChecksMustRequireAPackageWithAMatchingSuite =
     check
       [ true false false false ]
       [
@@ -195,7 +193,15 @@ in
         (checks ? rust-native)
         (checks ? python_native)
       ];
-  testUnsupportedPackagesAreAbsentFromBothPackagesAndChecks =
+  testTestEnvironmentsMustExposeAShellAndMatchingCheckForEachParticipatingPackage = check (
+    pkgs.lib.genAttrs
+      [
+        "bash-example-test"
+        "example-test"
+      ]
+      (name: checks."devshell-${name}")
+  ) consumer.devShells.${system};
+  testUnsupportedPackagesMustBeAbsentFromPackageAndCheckOutputs =
     check
       [ false false false ]
       [

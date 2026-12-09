@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 pytest_plugins = ("pytester",)
 
 
-def test_python_names_match_the_functions_and_methods_collected_by_pytest(
+def test_python_test_inventory_must_match_the_functions_and_methods_collected_by_pytest(
     pytester: pytest.Pytester,
 ) -> None:
     """Compare the static inventory with the node IDs collected by pytest."""
@@ -84,7 +84,7 @@ def _add_example(root: Path, *, python: bool) -> None:
 
 
 @pytest.mark.parametrize("exported", [False, True], ids=["git", "export"])
-def test_layout_check_skips_nested_assets_without_running_package_code(
+def test_layout_check_must_skip_nested_assets_without_running_package_code(
     root: Path, monkeypatch: pytest.MonkeyPatch, *, exported: bool
 ) -> None:
     """Check package files without executing code or traversing nested assets."""
@@ -129,7 +129,7 @@ def root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_layout_check_rejects_a_tracked_python_package_initializer(
+def test_layout_check_must_reject_a_tracked_python_package_initializer(
     root: Path,
 ) -> None:
     """Report a tracked initializer that conflicts with the installed main.py."""
@@ -145,7 +145,7 @@ def test_layout_check_rejects_a_tracked_python_package_initializer(
     "relative",
     ["flake.nix", "example/default.nix", "example/main.nix", "example/test_main.nix"],
 )
-def test_layout_check_identifies_the_file_with_invalid_nix_syntax(
+def test_layout_check_must_identify_the_file_with_invalid_nix_syntax(
     root: Path, relative: str
 ) -> None:
     """Report syntax errors in tracked flake, package, source, and test files."""
