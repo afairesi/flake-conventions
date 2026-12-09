@@ -34,6 +34,15 @@ class Document:
         return self.source[node.start_byte : node.end_byte].decode("utf-8")
 
 
+def _first_error(node: Node) -> Node:
+    if node.is_error or node.is_missing:
+        return node
+    for child in node.children:
+        if child.has_error:
+            return _first_error(child)
+    return node
+
+
 def parse(source: str | bytes, path: str = "<expression>") -> Document:
     """Parse valid UTF-8 Nix source or raise a stable syntax error."""
     encoded = source.encode() if isinstance(source, str) else source
@@ -49,15 +58,6 @@ def parse(source: str | bytes, path: str = "<expression>") -> Document:
         msg = f"{path}:{row + 1}:{column + 1}: parse error"
         raise NixSyntaxError(msg)
     return Document(encoded, tree)
-
-
-def _first_error(node: Node) -> Node:
-    if node.is_error or node.is_missing:
-        return node
-    for child in node.children:
-        if child.has_error:
-            return _first_error(child)
-    return node
 
 
 def binding_set(node: Node) -> Node | None:

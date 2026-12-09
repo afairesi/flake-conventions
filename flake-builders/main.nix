@@ -84,6 +84,11 @@ let
             "--isolated"
             (ruffTarget pkgs)
           ];
+          ssort = {
+            command = pkgs.python314Packages.ssort;
+            includes = [ "*.py" ];
+            priority = 3;
+          };
           texfmt.options = [ "--noconfig" ];
           uncomment = {
             command = afairesiInputs.self.packages.${system}.uncomment;

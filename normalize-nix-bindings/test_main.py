@@ -63,6 +63,21 @@ def test_formatting_reports_an_invalid_file_and_still_formats_the_next_file(
         raise AssertionError(valid.read_text())
 
 
+def _evaluate(source: str) -> subprocess.CompletedProcess[str]:
+    return _run(
+        "nix",
+        "--extra-experimental-features",
+        "nix-command",
+        "eval",
+        "--store",
+        "dummy://",
+        "--json",
+        "--file",
+        "-",
+        input_text=source,
+    )
+
+
 @settings(deadline=None, max_examples=10)
 @given(
     st.dictionaries(
@@ -173,21 +188,6 @@ def test_formatting_preserves_nix_values_list_order_and_comments(source: str) ->
             raise AssertionError(rendered)
     if "/* key comment */" in source and "/* key comment */" not in rendered:
         raise AssertionError(rendered)
-
-
-def _evaluate(source: str) -> subprocess.CompletedProcess[str]:
-    return _run(
-        "nix",
-        "--extra-experimental-features",
-        "nix-command",
-        "eval",
-        "--store",
-        "dummy://",
-        "--json",
-        "--file",
-        "-",
-        input_text=source,
-    )
 
 
 @pytest.mark.parametrize(

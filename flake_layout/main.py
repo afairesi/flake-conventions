@@ -161,36 +161,6 @@ def validate_python_package_names(packages: list[Package]) -> None:
         modules[module] = name
 
 
-def _layout_issues(root: Path, packages: list[Package], paths: set[Path]) -> list[str]:
-    """Check tracked package and host files, including Python entry points."""
-    issues: list[str] = []
-    conventional = {Path(item) for item in ROOT_FILES}
-    for config in _find_declarations(root, paths, "configuration.nix"):
-        if config.is_file():
-            relative = config.relative_to(root)
-            conventional.update(
-                (relative, relative.with_name("hardware-configuration.nix"))
-            )
-    for package in packages:
-        issues.extend(_python_source_issues(package, paths))
-        directory = package.root.relative_to(root)
-        main = directory / PACKAGE_MAIN_FILES[package.kind]
-        conventional.add(main)
-        if (suite := PACKAGE_TEST_FILES.get(package.kind)) is not None:
-            conventional.add(directory / suite)
-        if package.kind != "generic" and (
-            main not in paths or not (root / main).is_file()
-        ):
-            issues.append(f"{main}: missing required tracked regular file")
-    for relative in sorted(conventional & paths):
-        path = root / relative
-        if path.is_symlink():
-            issues.append(
-                f"{relative}: expected regular file or directory, found symbolic link",
-            )
-    return issues
-
-
 def _python_class_mro(
     classes: dict[str, ast.ClassDef],
     name: str,
@@ -228,10 +198,66 @@ def _python_class_mro(
     return result
 
 
+def _last_binding(body: list[ast.stmt], name: str) -> ast.stmt | ast.expr | None:
+    """Find the value bound to a name by the last direct statement affecting it."""
+    for node in reversed(body):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == name
+        ):
+            return node
+        if isinstance(node, ast.Delete) and any(
+            isinstance(target, ast.Name) and target.id == name
+            for target in node.targets
+        ):
+            return None
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+            (alias.asname or alias.name) == name for alias in node.names
+        ):
+            return None
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(
+                isinstance(target, ast.Name) and target.id == name for target in targets
+            ):
+                return node.value
+    return None
+
+
 def _disabled_tests(body: list[ast.stmt]) -> bool:
     """Read a literal __test__ override without importing the module."""
     value = _last_binding(body, "__test__")
     return isinstance(value, ast.Constant) and value.value is False
+
+
+def _unittest_classes(module: ast.Module) -> set[str]:
+    """Recognize unittest subclasses regardless of their class names."""
+    bases: set[str] = set()
+    case_types = {"TestCase", "IsolatedAsyncioTestCase"}
+    for node in module.body:
+        if isinstance(node, ast.Import):
+            bases.update(
+                (alias.asname or alias.name) + "." + case
+                for alias in node.names
+                if alias.name == "unittest"
+                for case in case_types
+            )
+        elif isinstance(node, ast.ImportFrom) and node.module == "unittest":
+            bases.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if alias.name in case_types
+            )
+    classes = [node for node in module.body if isinstance(node, ast.ClassDef)]
+    found: set[str] = set()
+    while additions := {
+        node.name
+        for node in classes
+        if node.name not in found
+        and any(ast.unparse(base) in bases | found for base in node.bases)
+    }:
+        found.update(additions)
+    return found
 
 
 def _test_names_from_ast(module: ast.Module) -> set[str]:
@@ -272,6 +298,33 @@ def _test_names_from_ast(module: ast.Module) -> set[str]:
                     )
         names.update(f"{name}::{method}" for method in methods)
     return names
+
+
+def _source(path: Path) -> ast.Module:
+    """Parse source without importing it or executing its declarations."""
+    try:
+        return ast.parse(path.read_bytes(), filename=str(path))
+    except (OSError, SyntaxError, UnicodeError) as error:
+        message = f"{path}: could not parse Python source: {error}"
+        raise ValueError(message) from error
+
+
+def _python_library(document: nix_syntax.Document) -> bool:
+    """Read the executable setting from the Python builder's arguments."""
+    argument = _builder_field(document, "argument")
+    if argument is None or argument.type not in {
+        "attrset_expression",
+        "rec_attrset_expression",
+    }:
+        return False
+    bindings = nix_syntax.binding_set(argument)
+    return [
+        document.text(value)
+        for binding in (bindings.named_children if bindings is not None else [])
+        if (attrpath := binding.child_by_field_name("attrpath")) is not None
+        and nix_syntax.static_attrpath(document, attrpath) == ("executable",)
+        and (value := binding.child_by_field_name("expression")) is not None
+    ] == ["false"]
 
 
 def _python_source_issues(package: Package, paths: set[Path]) -> list[str]:
@@ -318,30 +371,34 @@ def _python_source_issues(package: Package, paths: set[Path]) -> list[str]:
     return issues
 
 
-def _last_binding(body: list[ast.stmt], name: str) -> ast.stmt | ast.expr | None:
-    """Find the value bound to a name by the last direct statement affecting it."""
-    for node in reversed(body):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and node.name == name
+def _layout_issues(root: Path, packages: list[Package], paths: set[Path]) -> list[str]:
+    """Check tracked package and host files, including Python entry points."""
+    issues: list[str] = []
+    conventional = {Path(item) for item in ROOT_FILES}
+    for config in _find_declarations(root, paths, "configuration.nix"):
+        if config.is_file():
+            relative = config.relative_to(root)
+            conventional.update(
+                (relative, relative.with_name("hardware-configuration.nix"))
+            )
+    for package in packages:
+        issues.extend(_python_source_issues(package, paths))
+        directory = package.root.relative_to(root)
+        main = directory / PACKAGE_MAIN_FILES[package.kind]
+        conventional.add(main)
+        if (suite := PACKAGE_TEST_FILES.get(package.kind)) is not None:
+            conventional.add(directory / suite)
+        if package.kind != "generic" and (
+            main not in paths or not (root / main).is_file()
         ):
-            return node
-        if isinstance(node, ast.Delete) and any(
-            isinstance(target, ast.Name) and target.id == name
-            for target in node.targets
-        ):
-            return None
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-            (alias.asname or alias.name) == name for alias in node.names
-        ):
-            return None
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(
-                isinstance(target, ast.Name) and target.id == name for target in targets
-            ):
-                return node.value
-    return None
+            issues.append(f"{main}: missing required tracked regular file")
+    for relative in sorted(conventional & paths):
+        path = root / relative
+        if path.is_symlink():
+            issues.append(
+                f"{relative}: expected regular file or directory, found symbolic link",
+            )
+    return issues
 
 
 def validate_flake_source(root: Path) -> None:
@@ -370,63 +427,6 @@ def validate_flake_source(root: Path) -> None:
                 source = package.root / filename
                 if source.relative_to(root) in paths and source.is_file():
                     nix_syntax.parse(source.read_bytes(), str(source))
-
-
-def _unittest_classes(module: ast.Module) -> set[str]:
-    """Recognize unittest subclasses regardless of their class names."""
-    bases: set[str] = set()
-    case_types = {"TestCase", "IsolatedAsyncioTestCase"}
-    for node in module.body:
-        if isinstance(node, ast.Import):
-            bases.update(
-                (alias.asname or alias.name) + "." + case
-                for alias in node.names
-                if alias.name == "unittest"
-                for case in case_types
-            )
-        elif isinstance(node, ast.ImportFrom) and node.module == "unittest":
-            bases.update(
-                alias.asname or alias.name
-                for alias in node.names
-                if alias.name in case_types
-            )
-    classes = [node for node in module.body if isinstance(node, ast.ClassDef)]
-    found: set[str] = set()
-    while additions := {
-        node.name
-        for node in classes
-        if node.name not in found
-        and any(ast.unparse(base) in bases | found for base in node.bases)
-    }:
-        found.update(additions)
-    return found
-
-
-def _source(path: Path) -> ast.Module:
-    """Parse source without importing it or executing its declarations."""
-    try:
-        return ast.parse(path.read_bytes(), filename=str(path))
-    except (OSError, SyntaxError, UnicodeError) as error:
-        message = f"{path}: could not parse Python source: {error}"
-        raise ValueError(message) from error
-
-
-def _python_library(document: nix_syntax.Document) -> bool:
-    """Read the executable setting from the Python builder's arguments."""
-    argument = _builder_field(document, "argument")
-    if argument is None or argument.type not in {
-        "attrset_expression",
-        "rec_attrset_expression",
-    }:
-        return False
-    bindings = nix_syntax.binding_set(argument)
-    return [
-        document.text(value)
-        for binding in (bindings.named_children if bindings is not None else [])
-        if (attrpath := binding.child_by_field_name("attrpath")) is not None
-        and nix_syntax.static_attrpath(document, attrpath) == ("executable",)
-        and (value := binding.child_by_field_name("expression")) is not None
-    ] == ["false"]
 
 
 def python_test_names(path: Path) -> set[str]:

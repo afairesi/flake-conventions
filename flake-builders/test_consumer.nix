@@ -235,7 +235,7 @@ pkgs.runCommand "afairesi-consumer-contract"
     printf '%s\n' '/* ordinary explanation */' 'body{color:red}' > site/style.css
     cp site/style.css site/assets/theme.css
     printf '%s\n' '<!doctype html><html><body><pre>first' "" 'second</pre></body></html>' > site/index.html
-    printf '%s\n' '# ordinary explanation' 'import os' 'value=  "hello"' > site/helpers/extra.py
+    printf '%s\n' '# ordinary explanation' 'import os' 'def message(): return value' 'value=  "hello"' > site/helpers/extra.py
     printf '%s\n' '\documentclass{article}' '% ordinary explanation' '\begin{document}' 'Hello.' '\end{document}' > paper/ms.tex
     sources=(flake.nix site/{script.js,style.css,index.html,assets/app.js,assets/theme.css,helpers/extra.py} paper/ms.tex)
     git add --force -- "''${sources[@]}"
@@ -272,6 +272,8 @@ pkgs.runCommand "afairesi-consumer-contract"
     source = Path("supporting/ordered.nix").read_text()
     assert "ordinary explanation" not in source
     assert source.index("a = 1;") < source.index("z = 2;")
+    python_source = Path("site/helpers/extra.py").read_text()
+    assert python_source.index('value = "hello"') < python_source.index("def message():")
     assert "`first\n\nsecond`" in Path("site/script.js").read_text()
     assert "first\n\nsecond" in Path("site/index.html").read_text()
     assert Path("supporting/data.json").stat().st_mtime == 1

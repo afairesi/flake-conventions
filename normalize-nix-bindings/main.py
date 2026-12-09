@@ -35,6 +35,83 @@ def _replace_children(document: nix_syntax.Document, node: Node) -> str:
     return "".join(parts)
 
 
+def _paths_unambiguous(paths: list[tuple[str, ...]]) -> bool:
+    ordered = sorted(paths)
+    return all(right[: len(left)] != left for left, right in pairwise(ordered))
+
+
+def _render_key(key: str) -> str:
+    if (
+        key
+        and key.isascii()
+        and key
+        not in {"assert", "else", "if", "in", "inherit", "let", "rec", "then", "with"}
+        and (key[0].isalpha() or key[0] == "_")
+        and all(character.isalnum() or character in "_-'" for character in key)
+    ):
+        return key
+    return nix_syntax.quote_string(key)
+
+
+def _render_binding(binding: Binding) -> str:
+    if not binding.path:
+        return binding.value.strip()
+    keys = ".".join(_render_key(key) for key in binding.path)
+    return f"{keys} = {binding.value.strip()};"
+
+
+def _render_set(bindings: list[Binding]) -> str:
+    inherited = []
+    assignments = []
+    for binding in bindings:
+        if (
+            len(binding.path) == 1
+            and binding.value == binding.path[0]
+            and _render_key(binding.path[0]) == binding.path[0]
+        ):
+            inherited.append(binding.path[0])
+        else:
+            assignments.append(_render_binding(binding))
+    if inherited:
+        assignments.insert(0, "inherit " + " ".join(inherited) + ";")
+    return "{ " + " ".join(assignments) + " }"
+
+
+def _normalize(bindings: list[Binding]) -> list[Binding]:
+    groups: dict[str, list[Binding]] = {}
+    result = []
+    for binding in bindings:
+        if binding.path:
+            groups.setdefault(binding.path[0], []).append(binding)
+        else:
+            result.append(binding)
+    for root in sorted(groups):
+        group = groups[root]
+        paths = [binding.path for binding in group]
+        if len(group) == 1:
+            compatible = len(paths[0]) > 1 or bool(group[0].nested)
+        else:
+            compatible = all(len(path) > 1 for path in paths) and _paths_unambiguous(
+                paths
+            )
+        if not compatible:
+            result.extend(sorted(group, key=lambda item: item.path))
+            continue
+        nested: list[Binding] = []
+        for binding in group:
+            if len(binding.path) > 1:
+                nested.append(Binding(binding.path[1:], binding.value, binding.nested))
+            else:
+                nested.extend(binding.nested)
+        normalized = _normalize(nested)
+        if len(normalized) == 1 and normalized[0].path:
+            child = normalized[0]
+            result.append(Binding((root, *child.path), child.value, child.nested))
+        else:
+            result.append(Binding((root,), _render_set(normalized)))
+    return result
+
+
 def _binding(document: nix_syntax.Document, node: Node) -> Binding:
     attrpath = node.child_by_field_name("attrpath")
     expression = node.child_by_field_name("expression")
@@ -81,83 +158,6 @@ def _nested_bindings(
         else:
             expanded.append(_binding(document, child))
     return tuple(expanded)
-
-
-def _paths_unambiguous(paths: list[tuple[str, ...]]) -> bool:
-    ordered = sorted(paths)
-    return all(right[: len(left)] != left for left, right in pairwise(ordered))
-
-
-def _normalize(bindings: list[Binding]) -> list[Binding]:
-    groups: dict[str, list[Binding]] = {}
-    result = []
-    for binding in bindings:
-        if binding.path:
-            groups.setdefault(binding.path[0], []).append(binding)
-        else:
-            result.append(binding)
-    for root in sorted(groups):
-        group = groups[root]
-        paths = [binding.path for binding in group]
-        if len(group) == 1:
-            compatible = len(paths[0]) > 1 or bool(group[0].nested)
-        else:
-            compatible = all(len(path) > 1 for path in paths) and _paths_unambiguous(
-                paths
-            )
-        if not compatible:
-            result.extend(sorted(group, key=lambda item: item.path))
-            continue
-        nested: list[Binding] = []
-        for binding in group:
-            if len(binding.path) > 1:
-                nested.append(Binding(binding.path[1:], binding.value, binding.nested))
-            else:
-                nested.extend(binding.nested)
-        normalized = _normalize(nested)
-        if len(normalized) == 1 and normalized[0].path:
-            child = normalized[0]
-            result.append(Binding((root, *child.path), child.value, child.nested))
-        else:
-            result.append(Binding((root,), _render_set(normalized)))
-    return result
-
-
-def _render_binding(binding: Binding) -> str:
-    if not binding.path:
-        return binding.value.strip()
-    keys = ".".join(_render_key(key) for key in binding.path)
-    return f"{keys} = {binding.value.strip()};"
-
-
-def _render_key(key: str) -> str:
-    if (
-        key
-        and key.isascii()
-        and key
-        not in {"assert", "else", "if", "in", "inherit", "let", "rec", "then", "with"}
-        and (key[0].isalpha() or key[0] == "_")
-        and all(character.isalnum() or character in "_-'" for character in key)
-    ):
-        return key
-    return nix_syntax.quote_string(key)
-
-
-def _render_set(bindings: list[Binding]) -> str:
-    inherited = []
-    assignments = []
-    for binding in bindings:
-        if (
-            len(binding.path) == 1
-            and binding.value == binding.path[0]
-            and _render_key(binding.path[0]) == binding.path[0]
-        ):
-            inherited.append(binding.path[0])
-        else:
-            assignments.append(_render_binding(binding))
-    if inherited:
-        assignments.insert(0, "inherit " + " ".join(inherited) + ";")
-    return "{ " + " ".join(assignments) + " }"
 
 
 def _has_comment(node: Node) -> bool:
