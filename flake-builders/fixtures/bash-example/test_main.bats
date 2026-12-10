@@ -1,8 +1,8 @@
-@test "runtime dependencies are available to tests" {
+@test "runtime dependencies should be available to tests" {
   [[ "$(hello --greeting=ready)" == ready ]]
 }
 
-@test "the installed command preserves argument boundaries by name or path" {
+@test "installed command should preserve argument boundaries when invoked by name or path" {
   for executable in bash-example "$PACKAGE_E2E_EXECUTABLE"; do
     run "$executable" 'first arg' --flag
     [[ "$status" -eq 0 ]]

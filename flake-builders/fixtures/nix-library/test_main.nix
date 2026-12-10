@@ -6,15 +6,15 @@
   system,
 }:
 {
-  testPackageKeepsItsDeclaredName = {
+  testPackageShouldKeepItsDeclaredName = {
     expected = "nix-library";
     expr = packageDrv.name;
   };
-  testSuiteReceivesTheConsumersPackage = {
+  testSuiteShouldReceiveTheConsumersPackage = {
     expected = inputs.self.packages.${system}.${pname}.drvPath;
     expr = packageDrv.drvPath;
   };
-  testSuiteTargetsTheHostSystem = {
+  testSuiteShouldTargetTheHostSystem = {
     expected = pkgs.stdenv.hostPlatform.system;
     expr = system;
   };

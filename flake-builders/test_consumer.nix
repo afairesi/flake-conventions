@@ -35,7 +35,7 @@ let
         from hypothesis import given, settings, strategies as st
 
         @given(st.just(0))
-        def test_failure(value):
+        def test_generated_value_should_be_nonzero(value):
             assert settings.default.max_examples == 100
             assert settings.default.derandomize
             assert value != 0, "generated assertion failed"
@@ -43,14 +43,14 @@ let
     };
     expectedBuilderLogEntries = [
       "FAILED"
-      "test_failure"
+      "test_generated_value_should_be_nonzero"
       "AssertionError: generated assertion failed"
     ];
     name = "hypothesis-failure";
   };
   failedNixCheck = pkgs.testers.testBuildFailure' {
     drv = overridden.checks.${system}.nix-library;
-    expectedBuilderLogEntries = [ "testPackageKeepsItsDeclaredName" ];
+    expectedBuilderLogEntries = [ "testPackageShouldKeepItsDeclaredName" ];
     name = "named-nix-test-failure";
   };
   latexPackage = inputs.self.lib.mkLatexPackage {
@@ -107,7 +107,7 @@ pkgs.runCommand "afairesi-consumer-contract"
         line = str(lines.index(statement) + 1)
         return {context.rsplit("/", 1)[-1] for context in measured["contexts"][line]}
 
-    test_id = "test_main.py::test_executable_reports_the_inherited_runtime_hook_setting"
+    test_id = "test_main.py::test_executable_should_report_the_inherited_runtime_hook_setting"
     unset = f"{test_id}[unset]"
     assert contexts_at('hook = "unloaded"') == {unset}
     assert contexts_at("if hook is None:") == {unset, f"{test_id}[set]"}

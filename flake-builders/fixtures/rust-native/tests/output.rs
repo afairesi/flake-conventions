@@ -1,5 +1,5 @@
 #[test]
-fn executable_prints_42() {
+fn executable_should_print_42() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rust-native"))
         .output()
         .expect("run the built executable");
