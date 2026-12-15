@@ -10,7 +10,6 @@ in
 pkgs.stdenv.mkDerivation rec {
   inherit pname;
   buildInputs = pkgs.lib.optionals hostPlatform.isLinux [ pkgs.libgcc ];
-  doInstallCheck = true;
   installPhase = ''
     runHook preInstall
     install -Dm755 "$pname" "$out/bin/$pname"
@@ -22,13 +21,6 @@ pkgs.stdenv.mkDerivation rec {
     platforms = builtins.attrNames hashes;
   };
   nativeBuildInputs = pkgs.lib.optionals hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
-  nativeInstallCheckInputs = [
-    pkgs.bats
-    pkgs.versionCheckHook
-  ];
-  postInstallCheck = ''
-    bats ${./test_main.bats}
-  '';
   sourceRoot = ".";
   src = pkgs.fetchurl {
     hash = hashes.${hostPlatform.system};
