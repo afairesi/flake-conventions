@@ -17,6 +17,7 @@ pkgs.stdenv.mkDerivation rec {
   '';
   meta = {
     description = "Remove comments from source code";
+    homepage = "https://github.com/polylint/uncomment";
     mainProgram = pname;
     platforms = builtins.attrNames hashes;
   };

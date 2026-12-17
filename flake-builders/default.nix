@@ -16,7 +16,10 @@ pkgs.stdenvNoCC.mkDerivation {
     install -Dm644 -t "$out" main.nix artifact.nix
     runHook postInstall
   '';
-  meta.description = "Nix library for Afairesi packages, checks, formatters, and hosts";
+  meta = {
+    description = "Nix library for Afairesi packages, checks, formatters, and hosts";
+    homepage = "https://github.com/afairesi/flake-conventions";
+  };
   passthru.tests = {
     consumer = import ./test_consumer.nix { inherit inputs pkgs system; };
   }
