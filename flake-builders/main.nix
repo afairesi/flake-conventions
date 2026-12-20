@@ -64,6 +64,14 @@ let
             includes = [ "*.nix" ];
             priority = 5;
           };
+          google-java-format = {
+            command = pkgs.google-java-format;
+            includes = [ "*.java" ];
+            options = [
+              "--aosp"
+              "--replace"
+            ];
+          };
           oxfmt.options = [
             "--config"
             "${pkgs.writeText "oxfmt.json" (

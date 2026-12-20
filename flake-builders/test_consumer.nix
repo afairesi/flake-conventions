@@ -29,6 +29,19 @@ let
     };
     repository = "example.invalid/team/project";
   };
+  bashArtifact = import ./artifact.nix {
+    inherit pkgs;
+    files = [ "result.txt" ];
+    name = "bash-example";
+    package = inputs.self.lib.mkBashPackage {
+      inherit pkgs;
+      derivationArgs.postCheck = ''touch "$out/checked"'';
+      runtimeEnv.GREETING = "two words";
+      runtimeInputs = [ pkgs.hello ];
+      src = ./fixtures/bash-example;
+    };
+    repository = "example.invalid/team/project";
+  };
   failedCheck = pkgs.testers.testBuildFailure' {
     drv = overriddenCheck.overrideAttrs {
       src = pkgs.writeTextDir "test_main.py" ''
@@ -84,6 +97,11 @@ pkgs.runCommand "afairesi-consumer-contract"
       cd "artifact checkout"
       git init -q
       git remote add origin https://example.invalid/team/project.git
+      test -f ${bashArtifact}/checked
+      if SKIP_RESULT=1 ${pkgs.lib.getExe bashArtifact}; then exit 1; fi
+      ${pkgs.lib.getExe bashArtifact}
+      test "$(cat bash-example/tmp/result.txt)" = 'two words'
+      test "$(${pkgs.lib.getExe bashArtifact} 'first arg' --flag)" = "$(printf '%s\n' 'two words' 'first arg' --flag)"
       cd fixture
       if SKIP_RESULT=1 ${pkgs.lib.getExe artifact}; then exit 1; fi
       ${pkgs.lib.getExe artifact}
@@ -186,6 +204,10 @@ pkgs.runCommand "afairesi-consumer-contract"
       grep -F "formatter ty-$name not found in config" selection.log
     done
     mkdir -p supporting fixtures
+    echo 'class Hello{int value=1;}' > supporting/Hello.java
+    treefmt --no-cache --on-unmatched=fatal supporting/Hello.java
+    grep -Fx '    int value = 1;' supporting/Hello.java
+    treefmt --no-cache --fail-on-change supporting/Hello.java
     printf '%s\n' 'locals { value="hello" }' > supporting/main.tf
     if treefmt --no-cache --fail-on-change supporting/main.tf; then exit 1; fi
     grep -Fx 'locals { value = "hello" }' supporting/main.tf

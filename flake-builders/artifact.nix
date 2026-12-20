@@ -7,6 +7,7 @@
 }:
 let
   inherit (pkgs) lib;
+  hook = if package.afairesiKind or "" == "bash" then "postCheck" else "postFixup";
   isLatex = package.afairesiKind or "" == "latex";
   launcher = pkgs.writeShellScript "${name}-artifacts" ''
     set -euo pipefail
@@ -62,15 +63,18 @@ assert lib.assertMsg (
   validPath repository && lib.all validPath files
 ) "Artifact repository and file names must be safe relative paths";
 package.overrideAttrs (previous: {
+  ${hook} =
+    (previous.${hook} or "")
+    + "\n"
+    + ''
+      mkdir -p "$out/bin"
+      ${lib.optionalString (!isLatex) ''
+        test -x "$out/bin/${main}"
+        mv "$out/bin/${main}" "$out/bin/.${main}-generator"
+      ''}
+      install -m755 ${launcher} "$out/bin/${main}"
+    '';
   meta = (previous.meta or { }) // {
     mainProgram = main;
   };
-  postFixup = (previous.postFixup or "") + ''
-    mkdir -p "$out/bin"
-    ${lib.optionalString (!isLatex) ''
-      test -x "$out/bin/${main}"
-      mv "$out/bin/${main}" "$out/bin/.${main}-generator"
-    ''}
-    install -m755 ${launcher} "$out/bin/${main}"
-  '';
 })
