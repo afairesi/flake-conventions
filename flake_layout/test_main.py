@@ -28,6 +28,10 @@ import unittest as unit
 from unittest import IsolatedAsyncioTestCase as AsyncCase
 from unittest import TestCase
 from unittest import TestCase as Case
+def test_removed(): pass
+del test_removed
+def test_shadowed(): pass
+test_shadowed = None
 def testCamelCase(): pass
 def test(): pass
 def helper():
@@ -47,6 +51,14 @@ class Cases:
     def test_result(self): pass
 class Intermediate(Cases): pass
 class TestInherited(Intermediate): pass
+class Disabled(Cases):
+    __test__ = False
+class TestStillDisabled(Disabled): pass
+class TestReenabled(Disabled):
+    __test__ = True
+class Masked(Cases):
+    test_result = None
+class TestDiamond(Intermediate, Masked): pass
 class TestOverride(Cases):
     test_result = None
     def test_visible(self): pass
@@ -68,19 +80,21 @@ class AsyncReports(AsyncBase):
         raise AssertionError((declared, collected))
 
 
-def _add_example(root: Path, *, python: bool) -> None:
-    """Stage a minimal Python package or generic Nix declaration for validation."""
-    package = root / "example"
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """Stage a flake containing an executable Python package."""
+    flake_layout.git(tmp_path, "init", "--quiet")
+    (tmp_path / "flake.nix").write_text("{}\n")
+    (tmp_path / "flake.lock").touch()
+    package = tmp_path / "example"
     package.mkdir()
-    if python:
-        (package / "default.nix").write_text(
-            "{ inputs, pkgs, ... }: inputs.self.lib.mkPythonPackage "
-            "{ inherit pkgs; src = ./.; executable = true; }"
-        )
-        (package / "main.py").write_text("def main(): pass\n")
-    else:
-        (package / "default.nix").write_text("{ pkgs, ... }: pkgs.writeTextFile {}")
-    flake_layout.git(root, "add", "--", "example")
+    (package / "default.nix").write_text(
+        "{ inputs, pkgs, ... }: inputs.self.lib.mkPythonPackage "
+        "{ inherit pkgs; src = ./.; executable = true; }"
+    )
+    (package / "main.py").write_text("def main(): pass\n")
+    flake_layout.git(tmp_path, "add", ".")
+    return tmp_path
 
 
 @pytest.mark.parametrize("exported", [False, True], ids=["git", "export"])
@@ -88,7 +102,6 @@ def test_layout_check_should_skip_nested_assets_without_running_package_code(
     root: Path, monkeypatch: pytest.MonkeyPatch, *, exported: bool
 ) -> None:
     """Check package files without executing code or traversing nested assets."""
-    _add_example(root, python=True)
     (root / "example/main.py").write_text("raise RuntimeError('must not execute')\n")
     assets = root / "example/assets"
     assets.mkdir()
@@ -119,25 +132,88 @@ def test_layout_check_should_skip_nested_assets_without_running_package_code(
     flake_layout.validate_flake_source(root)
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    """Stage a minimal flake in an isolated Git repository."""
-    flake_layout.git(tmp_path, "init", "--quiet")
-    (tmp_path / "flake.nix").write_text("{}\n")
-    (tmp_path / "flake.lock").touch()
-    flake_layout.git(tmp_path, "add", ".")
-    return tmp_path
+@pytest.mark.parametrize(
+    ("filename", "source", "diagnostic"),
+    [
+        ("__init__.py", "", "reserved"),
+        (
+            "main.py",
+            "def main(*, required): pass",
+            "must accept a call without arguments",
+        ),
+        ("main.py", "main = None", "must be callable"),
+        ("main.py", "def main(", "could not parse Python source"),
+        ("main.py", "def test_misplaced(): pass", "move test definitions"),
+        ("test_main.py", "def test_broken(", "could not parse Python source"),
+    ],
+)
+def test_layout_check_should_identify_invalid_python_files(
+    root: Path, filename: str, source: str, diagnostic: str
+) -> None:
+    """Identify the offending tracked file and explain how it violates the layout."""
+    file = root / "example" / filename
+    file.write_text(source)
+    flake_layout.git(root, "add", "--", str(file))
+    with pytest.raises(
+        ValueError, match=rf"example/{re.escape(filename)}: .*{diagnostic}"
+    ):
+        flake_layout.validate_flake_source(root)
 
 
-def test_layout_check_should_reject_a_tracked_python_package_initializer(
+@pytest.mark.parametrize("filename", ["main.py", "test_main.py"])
+def test_layout_check_should_reject_symlinks_before_parsing_their_targets(
+    root: Path, filename: str
+) -> None:
+    """A linked file must be diagnosed even when its target has invalid syntax."""
+    target = root / "invalid.py"
+    target.write_text("invalid syntax")
+    link = root / "example" / filename
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+    flake_layout.git(root, "add", "example")
+    with pytest.raises(
+        ValueError, match=rf"example/{re.escape(filename)}: .*regular file"
+    ):
+        flake_layout.validate_flake_source(root)
+
+
+@pytest.mark.parametrize("relative", ["flake.nix", "flake.lock", "example/main.py"])
+def test_layout_check_should_report_untracked_required_files(
+    root: Path, relative: str
+) -> None:
+    """Untracked files exist on disk but are absent from Git's flake source."""
+    flake_layout.git(root, "rm", "--cached", relative)
+    (root / relative).write_text("invalid (")
+    with pytest.raises(ValueError, match=rf"{re.escape(relative)}: missing required"):
+        flake_layout.validate_flake_source(root)
+
+
+def test_layout_check_should_report_a_deleted_package(root: Path) -> None:
+    """An unstaged directory deletion must not hide a tracked declaration."""
+    shutil.rmtree(root / "example")
+    with pytest.raises(ValueError, match=r"example/default\.nix: missing required"):
+        flake_layout.validate_flake_source(root)
+
+
+def test_layout_check_should_parse_an_untracked_suite_only_after_export(
     root: Path,
 ) -> None:
-    """Report a tracked initializer that conflicts with the installed main.py."""
-    _add_example(root, python=True)
-    initializer = root / "example/__init__.py"
-    initializer.write_text('"""Personal initialization."""\n')
-    flake_layout.git(root, "add", "example/__init__.py")
-    with pytest.raises(ValueError, match=r"__init__\.py: reserved"):
+    """Only a checkout has a Git index to filter out local tests."""
+    (root / "example/test_main.py").write_text("invalid (")
+    flake_layout.validate_flake_source(root)
+    shutil.rmtree(root / ".git")
+    with pytest.raises(ValueError, match=r"example/test_main\.py: could not parse"):
+        flake_layout.validate_flake_source(root)
+
+
+def test_layout_check_should_reject_conflicting_python_module_names(root: Path) -> None:
+    """Package names with dashes and underscores can install the same module."""
+    for name in ("my-package", "my_package"):
+        shutil.copytree(root / "example", root / name)
+    flake_layout.git(root, "add", "my-package", "my_package")
+    with pytest.raises(
+        ValueError, match="installed Python module names collide: my_package"
+    ):
         flake_layout.validate_flake_source(root)
 
 
@@ -149,7 +225,7 @@ def test_layout_check_should_identify_the_file_with_invalid_nix_syntax(
     root: Path, relative: str
 ) -> None:
     """Report syntax errors in tracked flake, package, source, and test files."""
-    _add_example(root, python=False)
+    (root / "example/default.nix").write_text("{ pkgs, ... }: pkgs.writeTextFile {}")
     (root / relative).write_text("{ inputs, pkgs, ... }: (\n")
     flake_layout.git(root, "add", "--", relative)
     with pytest.raises(

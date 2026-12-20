@@ -5,7 +5,7 @@ import ast
 import keyword
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -111,25 +111,24 @@ def _package_kind(document: nix_syntax.Document) -> str:
     return "generic"
 
 
-def _find_declarations(root: Path, paths: set[Path], filename: str) -> list[Path]:
-    """Find declarations with the given filename in top-level directories."""
-    declarations = []
-    for path in paths:
-        if path.name != filename or len(path.parent.parts) != 1:
-            continue
-        declaration = root / path
-        if not declaration.parent.is_symlink() and declaration.parent.is_dir():
-            declarations.append(declaration)
-    return sorted(declarations)
+def _declarations(paths: set[Path], filename: str) -> list[Path]:
+    """Find declarations in the source inventory, including deleted worktree files."""
+    return sorted(
+        path for path in paths if len(path.parent.parts) == 1 and path.name == filename
+    )
 
 
 def detect_packages(root: Path, paths: set[Path]) -> tuple[list[Package], list[Path]]:
     """Read package declarations and identify tracked declarations missing on disk."""
     result = []
     missing = []
-    for path in _find_declarations(root, paths, "default.nix"):
-        source = read_regular(path)
-        relative = path.relative_to(root)
+    for relative in _declarations(paths, "default.nix"):
+        path = root / relative
+        source = (
+            None
+            if path.parent.is_symlink() or not path.parent.is_dir()
+            else read_regular(path)
+        )
         if source is None:
             missing.append(relative)
             continue
@@ -198,40 +197,42 @@ def _python_class_mro(
     return result
 
 
-def _last_binding(body: list[ast.stmt], name: str) -> ast.stmt | ast.expr | None:
-    """Find the value bound to a name by the last direct statement affecting it."""
-    for node in reversed(body):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and node.name == name
-        ):
-            return node
-        if isinstance(node, ast.Delete) and any(
-            isinstance(target, ast.Name) and target.id == name
-            for target in node.targets
-        ):
-            return None
-        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-            (alias.asname or alias.name) == name for alias in node.names
-        ):
-            return None
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+type _Bindings = dict[str, ast.stmt | ast.expr]
+
+
+def _bindings(body: list[ast.stmt]) -> _Bindings:
+    """Track the final direct bindings in a module or class without executing it."""
+    bindings: _Bindings = {}
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings[node.name] = node
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings.pop(target.id, None)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bindings[alias.asname or alias.name.split(".")[0]] = node
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(
-                isinstance(target, ast.Name) and target.id == name for target in targets
-            ):
-                return node.value
-    return None
+            bindings.update(
+                {
+                    target.id: node.value
+                    for target in targets
+                    if isinstance(target, ast.Name)
+                }
+            )
+    return bindings
 
 
-def _disabled_tests(body: list[ast.stmt]) -> bool:
-    """Read a literal __test__ override without importing the module."""
-    value = _last_binding(body, "__test__")
+def _disabled_tests(bindings: _Bindings) -> bool:
+    """Read the effective literal __test__ override."""
+    value = bindings.get("__test__")
     return isinstance(value, ast.Constant) and value.value is False
 
 
 def _unittest_classes(module: ast.Module) -> set[str]:
-    """Recognize unittest subclasses regardless of their class names."""
+    """Track unittest aliases and their subclasses in declaration order."""
     bases: set[str] = set()
     case_types = {"TestCase", "IsolatedAsyncioTestCase"}
     for node in module.body:
@@ -248,55 +249,40 @@ def _unittest_classes(module: ast.Module) -> set[str]:
                 for alias in node.names
                 if alias.name in case_types
             )
-    classes = [node for node in module.body if isinstance(node, ast.ClassDef)]
-    found: set[str] = set()
-    while additions := {
-        node.name
-        for node in classes
-        if node.name not in found
-        and any(ast.unparse(base) in bases | found for base in node.bases)
-    }:
-        found.update(additions)
-    return found
+        elif isinstance(node, ast.ClassDef) and any(
+            ast.unparse(base) in bases for base in node.bases
+        ):
+            bases.add(node.name)
+    return bases
 
 
-def _test_names_from_ast(module: ast.Module) -> set[str]:
+def _test_functions(bindings: _Bindings) -> set[str]:
+    return {
+        name
+        for name, value in bindings.items()
+        if name.startswith("test")
+        and isinstance(value, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _test_names_from_ast(module: ast.Module, bindings: _Bindings) -> set[str]:
     """Collect pytest identifiers, including methods inherited from local bases."""
-    if _disabled_tests(module.body):
+    if _disabled_tests(bindings):
         return set()
     classes = {
-        node.name: node for node in module.body if isinstance(node, ast.ClassDef)
+        name: node for name, node in bindings.items() if isinstance(node, ast.ClassDef)
     }
     case_classes = _unittest_classes(module)
-    names = {
-        node.name
-        for node in module.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name.startswith("test")
-    }
-    for name, node in classes.items():
-        if not (name.startswith("Test") or name in case_classes) or _disabled_tests(
-            node.body
-        ):
+    names = _test_functions(bindings)
+    for name in classes:
+        if not name.startswith("Test") and name not in case_classes:
             continue
-        methods: set[str] = set()
+        members: _Bindings = {}
         for ancestor in reversed(_python_class_mro(classes, name, set())):
-            if ancestor not in classes:
-                continue
-            for statement in classes[ancestor].body:
-                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if statement.name.startswith("test"):
-                        methods.add(statement.name)
-                elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
-                    targets = (
-                        statement.targets
-                        if isinstance(statement, ast.Assign)
-                        else [statement.target]
-                    )
-                    methods.difference_update(
-                        target.id for target in targets if isinstance(target, ast.Name)
-                    )
-        names.update(f"{name}::{method}" for method in methods)
+            if ancestor in classes:
+                members.update(_bindings(classes[ancestor].body))
+        if not _disabled_tests(members):
+            names.update(f"{name}::{method}" for method in _test_functions(members))
     return names
 
 
@@ -327,108 +313,102 @@ def _python_library(document: nix_syntax.Document) -> bool:
     ] == ["false"]
 
 
-def _python_source_issues(package: Package, paths: set[Path]) -> list[str]:
-    """Check source contracts without importing or executing package code."""
-    if package.kind != "python":
-        return []
+def _python_source_issues(package: Package, main: Path) -> list[str]:
+    """Check the installed module without executing its declarations."""
+    module = _source(main)
+    bindings = _bindings(module.body)
+    prefix = f"{package.root.name}/{main.name}: "
     issues = []
-    name = package.root.name
-    if Path(name) / "__init__.py" in paths:
-        issues.append(
-            f"{name}/__init__.py: reserved for the installed main.py; "
-            "move initialization into main.py"
-        )
-    source = read_regular(package.root / "main.py")
-    if source is not None:
-        module = ast.parse(source, filename=str(package.root / "main.py"))
-        if _test_names_from_ast(module):
-            issues.append(
-                f"{name}/main.py: move test definitions to test_main.py",
-            )
-        entrypoint = (
-            None
-            if _python_library(package.declaration)
-            else _last_binding(module.body, "main")
-        )
-        prefix = f"{name}/main.py: "
-        if isinstance(entrypoint, ast.AsyncFunctionDef):
-            issues.append(
-                prefix + "main must be synchronous; the executable calls main()",
-            )
-        elif isinstance(entrypoint, (ast.FunctionDef, ast.Lambda)) and (
-            len(entrypoint.args.posonlyargs) + len(entrypoint.args.args)
-            > len(entrypoint.args.defaults)
-            or any(default is None for default in entrypoint.args.kw_defaults)
-        ):
-            issues.append(prefix + "main must accept a call without arguments")
-        elif isinstance(
-            entrypoint, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
-        ):
-            issues.append(prefix + "main must be callable; the executable calls main()")
-    tests = package.root / "test_main.py"
-    if tests.relative_to(package.root.parent) in paths and tests.is_file():
-        _source(tests)
+    if _test_names_from_ast(module, bindings):
+        issues.append(prefix + "move test definitions to test_main.py")
+    if _python_library(package.declaration):
+        return issues
+    entrypoint = bindings.get("main")
+    if isinstance(entrypoint, ast.AsyncFunctionDef):
+        issues.append(prefix + "main must be synchronous; the executable calls main()")
+    elif isinstance(entrypoint, (ast.FunctionDef, ast.Lambda)) and (
+        len(entrypoint.args.posonlyargs) + len(entrypoint.args.args)
+        > len(entrypoint.args.defaults)
+        or any(default is None for default in entrypoint.args.kw_defaults)
+    ):
+        issues.append(prefix + "main must accept a call without arguments")
+    elif isinstance(entrypoint, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        issues.append(prefix + "main must be callable; the executable calls main()")
     return issues
 
 
-def _layout_issues(root: Path, packages: list[Package], paths: set[Path]) -> list[str]:
-    """Check tracked package and host files, including Python entry points."""
-    issues: list[str] = []
-    conventional = {Path(item) for item in ROOT_FILES}
-    for config in _find_declarations(root, paths, "configuration.nix"):
-        if config.is_file():
-            relative = config.relative_to(root)
-            conventional.update(
-                (relative, relative.with_name("hardware-configuration.nix"))
-            )
-    for package in packages:
-        issues.extend(_python_source_issues(package, paths))
-        directory = package.root.relative_to(root)
-        main = directory / PACKAGE_MAIN_FILES[package.kind]
-        conventional.add(main)
-        if (suite := PACKAGE_TEST_FILES.get(package.kind)) is not None:
-            conventional.add(directory / suite)
-        if package.kind != "generic" and (
-            main not in paths or not (root / main).is_file()
-        ):
-            issues.append(f"{main}: missing required tracked regular file")
-    for relative in sorted(conventional & paths):
-        path = root / relative
-        if path.is_symlink():
-            issues.append(
-                f"{relative}: expected regular file or directory, found symbolic link",
-            )
-    return issues
+@dataclass
+class _Layout:
+    root: Path
+    paths: set[Path]
+    issues: list[str] = field(default_factory=list)
+
+    def select(self, relative: Path, *, required: bool = False) -> Path | None:
+        """Only open regular files included in the flake source."""
+        path = self.root / relative
+        if relative in self.paths:
+            if path.is_symlink():
+                self.issues.append(
+                    f"{relative}: expected regular file, found symbolic link"
+                )
+                return None
+            if path.is_file():
+                return path
+        if required:
+            self.issues.append(f"{relative}: missing required tracked regular file")
+        return None
+
+    def check_package(self, package: Package) -> None:
+        """Check the files that belong to this package's builder."""
+        directory = package.root.relative_to(self.root)
+        main = self.select(
+            directory / PACKAGE_MAIN_FILES[package.kind],
+            required=package.kind != "generic",
+        )
+        suite = PACKAGE_TEST_FILES.get(package.kind)
+        tests = self.select(directory / suite) if suite is not None else None
+        if package.kind == "python":
+            if directory / "__init__.py" in self.paths:
+                self.issues.append(
+                    f"{directory}/__init__.py: reserved for the installed main.py; "
+                    "move initialization into main.py"
+                )
+            if main is not None:
+                self.issues.extend(_python_source_issues(package, main))
+            if tests is not None:
+                _source(tests)
+        elif package.kind == "generic":
+            for source in (main, tests):
+                if source is not None:
+                    nix_syntax.parse(
+                        source.read_bytes(), str(source.relative_to(self.root))
+                    )
 
 
 def validate_flake_source(root: Path) -> None:
     """Check the flake layout in a Git checkout or an exported source tree."""
-    paths = source_paths(root)
-    packages, missing = detect_packages(root, paths)
+    layout = _Layout(root, source_paths(root))
+    packages, missing = detect_packages(root, layout.paths)
     validate_python_package_names(packages)
-    issues = _layout_issues(root, packages, paths)
-    issues.extend(f"{path}: missing required tracked regular file" for path in missing)
-    flake = read_regular(root / "flake.nix")
-    if flake is not None:
-        nix_syntax.parse(flake, "flake.nix")
-    for required in ROOT_FILES:
-        if not (root / required).is_file():
-            issues.append(f"{required}: missing required regular file")
-    if issues:
-        formatted_issues = "\n".join(f"  - {issue}" for issue in issues)
+    for filename in ROOT_FILES:
+        path = layout.select(Path(filename), required=True)
+        if path is not None and filename == "flake.nix":
+            nix_syntax.parse(path.read_bytes(), filename)
+    for config in _declarations(layout.paths, "configuration.nix"):
+        if not (root / config.parent).is_symlink() and layout.select(config):
+            layout.select(config.with_name("hardware-configuration.nix"))
+    for package in packages:
+        layout.check_package(package)
+    layout.issues.extend(
+        f"{path}: missing required tracked regular file" for path in missing
+    )
+    if layout.issues:
+        formatted_issues = "\n".join(f"  - {issue}" for issue in layout.issues)
         msg = f"repository layout validation failed:\n{formatted_issues}"
         raise ValueError(msg)
-    for package in packages:
-        if package.kind == "generic":
-            for filename in (
-                PACKAGE_MAIN_FILES["generic"],
-                PACKAGE_TEST_FILES["generic"],
-            ):
-                source = package.root / filename
-                if source.relative_to(root) in paths and source.is_file():
-                    nix_syntax.parse(source.read_bytes(), str(source))
 
 
 def python_test_names(path: Path) -> set[str]:
     """Read the pytest identifiers declared in a suite."""
-    return _test_names_from_ast(_source(path))
+    module = _source(path)
+    return _test_names_from_ast(module, _bindings(module.body))

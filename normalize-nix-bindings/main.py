@@ -2,6 +2,7 @@
 """Canonicalize ordering and nesting in Nix expressions."""
 
 import argparse
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -21,7 +22,6 @@ class Binding:
 
     path: tuple[str, ...]
     value: str
-    nested: tuple[Binding, ...] = ()
 
 
 def _replace_children(document: nix_syntax.Document, node: Node) -> str:
@@ -33,11 +33,6 @@ def _replace_children(document: nix_syntax.Document, node: Node) -> str:
         start = child.end_byte
     parts.append(document.source[start : node.end_byte].decode())
     return "".join(parts)
-
-
-def _paths_unambiguous(paths: list[tuple[str, ...]]) -> bool:
-    ordered = sorted(paths)
-    return all(right[: len(left)] != left for left, right in pairwise(ordered))
 
 
 def _render_key(key: str) -> str:
@@ -77,6 +72,14 @@ def _render_set(bindings: list[Binding]) -> str:
     return "{ " + " ".join(assignments) + " }"
 
 
+def _nest(path: tuple[str, ...], children: list[Binding]) -> Binding:
+    normalized = _normalize(children)
+    if len(normalized) == 1 and normalized[0].path:
+        child = normalized[0]
+        return Binding(path + child.path, child.value)
+    return Binding(path, _render_set(normalized))
+
+
 def _normalize(bindings: list[Binding]) -> list[Binding]:
     groups: dict[str, list[Binding]] = {}
     result = []
@@ -86,29 +89,14 @@ def _normalize(bindings: list[Binding]) -> list[Binding]:
         else:
             result.append(binding)
     for root in sorted(groups):
-        group = groups[root]
-        paths = [binding.path for binding in group]
-        if len(group) == 1:
-            compatible = len(paths[0]) > 1 or bool(group[0].nested)
+        group = sorted(groups[root], key=lambda item: item.path)
+        if len(group) == 1 or any(
+            right.path[: len(left.path)] == left.path for left, right in pairwise(group)
+        ):
+            result.extend(group)
         else:
-            compatible = all(len(path) > 1 for path in paths) and _paths_unambiguous(
-                paths
-            )
-        if not compatible:
-            result.extend(sorted(group, key=lambda item: item.path))
-            continue
-        nested: list[Binding] = []
-        for binding in group:
-            if len(binding.path) > 1:
-                nested.append(Binding(binding.path[1:], binding.value, binding.nested))
-            else:
-                nested.extend(binding.nested)
-        normalized = _normalize(nested)
-        if len(normalized) == 1 and normalized[0].path:
-            child = normalized[0]
-            result.append(Binding((root, *child.path), child.value, child.nested))
-        else:
-            result.append(Binding((root,), _render_set(normalized)))
+            children = [Binding(item.path[1:], item.value) for item in group]
+            result.append(_nest((root,), children))
     return result
 
 
@@ -121,18 +109,18 @@ def _binding(document: nix_syntax.Document, node: Node) -> Binding:
     nested = _nested_bindings(document, expression)
     if nested is None:
         return Binding(path, render_node(document, expression))
-    return Binding(path, _render_set(_normalize(list(nested))), nested)
+    return _nest(path, nested)
 
 
 def _nested_bindings(
     document: nix_syntax.Document,
     expression: Node,
-) -> tuple[Binding, ...] | None:
+) -> list[Binding] | None:
     if expression.type != "attrset_expression":
         return None
     binding_set = nix_syntax.binding_set(expression)
     if binding_set is None:
-        return ()
+        return []
     for child in binding_set.named_children:
         if child.type == "binding":
             attrpath = child.child_by_field_name("attrpath")
@@ -157,7 +145,7 @@ def _nested_bindings(
             )
         else:
             expanded.append(_binding(document, child))
-    return tuple(expanded)
+    return expanded
 
 
 def _has_comment(node: Node) -> bool:
@@ -197,27 +185,29 @@ def format_text(source: str, path: str = "<expression>") -> str:
     """Sort a Nix expression and apply deterministic formatting."""
     document = nix_syntax.parse(source, path)
     transformed = render_node(document, document.tree.root_node)
-    nix_syntax.parse(transformed, path)
+    if transformed != source:
+        nix_syntax.parse(transformed, path)
     return transformed
 
 
 def format_file(path: Path) -> bool:
     """Format one file and report whether processing succeeded."""
     try:
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            sys.stderr.write(f"error: {path}: must be a regular file\n")
+            return False
         source = path.read_text(encoding="utf-8")
         formatted = format_text(source, str(path))
         if formatted == source:
             return True
-        if path.is_symlink() or not path.is_file():
-            sys.stderr.write(f"error: {path}: must be a regular file\n")
-            return False
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=path.parent, delete_on_close=False
         ) as temporary:
             temporary.write(formatted)
             temporary.close()
             pending = Path(temporary.name)
-            pending.chmod(path.stat().st_mode)
+            pending.chmod(mode)
             pending.replace(path)
     except (OSError, ValueError) as error:
         sys.stderr.write(f"error: {path}: {error}\n")

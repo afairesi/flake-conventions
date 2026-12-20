@@ -45,12 +45,15 @@ def _first_error(node: Node) -> Node:
 
 def parse(source: str | bytes, path: str = "<expression>") -> Document:
     """Parse valid UTF-8 Nix source or raise a stable syntax error."""
-    encoded = source.encode() if isinstance(source, str) else source
-    try:
-        encoded.decode("utf-8")
-    except UnicodeDecodeError as error:
-        msg = f"{path}: source is not UTF-8"
-        raise NixSyntaxError(msg) from error
+    if isinstance(source, str):
+        encoded = source.encode()
+    else:
+        encoded = source
+        try:
+            encoded.decode("utf-8")
+        except UnicodeDecodeError as error:
+            msg = f"{path}: source is not UTF-8"
+            raise NixSyntaxError(msg) from error
     tree = get_parser("nix").parse(encoded)
     if tree.root_node.has_error:
         parse_error = _first_error(tree.root_node)

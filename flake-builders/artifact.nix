@@ -7,7 +7,6 @@
 }:
 let
   inherit (pkgs) lib;
-  hook = if package.afairesiKind or "" == "bash" then "postCheck" else "postFixup";
   isLatex = package.afairesiKind or "" == "latex";
   launcher = pkgs.writeShellScript "${name}-artifacts" ''
     set -euo pipefail
@@ -43,15 +42,16 @@ let
           "$program"
         ''
     }
-    ${lib.concatMapStringsSep "\n" (file: ''
-      expected="$FLAKE_ARTIFACT_DIR"/${lib.escapeShellArg file}
+    for file in ${lib.escapeShellArgs files}; do
+      expected="$FLAKE_ARTIFACT_DIR/$file"
       if [[ ! -f "$expected" || ! -s "$expected" ]]; then
         printf 'Expected a nonempty artifact at %s\n' "$expected" >&2
         exit 1
       fi
-    '') files}
+    done
   '';
   main = package.meta.mainProgram or name;
+  phase = if package.afairesiKind or "" == "bash" then "checkPhase" else "postFixup";
   validPath =
     value:
     builtins.isString value
@@ -63,8 +63,8 @@ assert lib.assertMsg (
   validPath repository && lib.all validPath files
 ) "Artifact repository and file names must be safe relative paths";
 package.overrideAttrs (previous: {
-  ${hook} =
-    (previous.${hook} or "")
+  ${phase} =
+    (previous.${phase} or "")
     + "\n"
     + ''
       mkdir -p "$out/bin"

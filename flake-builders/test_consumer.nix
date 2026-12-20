@@ -2,58 +2,61 @@
   inputs,
   pkgs,
   system,
+  testFixtures,
 }:
 let
   inherit (consumer.packages.${system}) example;
-  inherit (import ./test_fixtures.nix { inherit inputs pkgs system; })
+  inherit (testFixtures)
     consumer
     htmlPackage
     pythonLibrary
     overridden
+    sampleFlake
     ;
-  artifact = import ./artifact.nix {
-    inherit pkgs;
-    files = [ "result.txt" ];
-    name = "fixture";
-    package = pkgs.stdenvNoCC.mkDerivation {
-      dontUnpack = true;
-      installPhase = ''
-        mkdir -p "$out/bin"
-        cp ${pkgs.writeShellScript "fixture" ''
-          if [[ $# -gt 0 ]]; then printf '%s\n' "$@"; exit; fi
-          if [[ ! -v SKIP_RESULT ]]; then printf '%s\n' recorded > "$FLAKE_ARTIFACT_DIR/result.txt"; fi
-        ''} "$out/bin/fixture"
-      '';
-      meta.mainProgram = "fixture";
-      name = "fixture";
+  artifactConsumer = sampleFlake {
+    artifacts = {
+      inherit repository;
+      packages = {
+        bash-example = [
+          "result.txt"
+          "directory.txt"
+        ];
+        example = [ ];
+      };
     };
-    repository = "example.invalid/team/project";
+    files = [
+      ./fixtures/bash-example
+      ./fixtures/example
+    ];
   };
-  bashArtifact = import ./artifact.nix {
-    inherit pkgs;
+  bashArtifact = artifactConsumer.packages.${system}.bash-example;
+  customCheckArtifact = import ./artifact.nix {
+    inherit pkgs repository;
     files = [ "result.txt" ];
     name = "bash-example";
-    package = inputs.self.lib.mkBashPackage {
-      inherit pkgs;
-      derivationArgs.postCheck = ''touch "$out/checked"'';
-      runtimeEnv.GREETING = "two words";
-      runtimeInputs = [ pkgs.hello ];
-      src = ./fixtures/bash-example;
+    package = consumer.packages.${system}.bash-example.overrideAttrs {
+      checkPhase = ''touch "$out/custom-checked"'';
     };
-    repository = "example.invalid/team/project";
   };
   failedCheck = pkgs.testers.testBuildFailure' {
-    drv = overriddenCheck.overrideAttrs {
+    drv = overriddenCheck.overrideAttrs (previous: {
+      nativeBuildInputs = previous.nativeBuildInputs ++ [ pkgs.python3Packages.pytest-asyncio ];
       src = pkgs.writeTextDir "test_main.py" ''
+        import subprocess
+        import colorama
         from hypothesis import given, settings, strategies as st
 
         @given(st.just(0))
-        def test_generated_value_should_be_nonzero(value):
+        def test_generated_value_should_be_nonzero(pytestconfig, value):
+            assert colorama.Fore.RED
+            assert subprocess.check_output(["hello", "--greeting=ready"]) == b"ready\n"
+            assert pytestconfig.pluginmanager.hasplugin("asyncio")
+            assert pytestconfig.pluginmanager.hasplugin("hypothesispytest")
             assert settings.default.max_examples == 100
             assert settings.default.derandomize
             assert value != 0, "generated assertion failed"
       '';
-    };
+    });
     expectedBuilderLogEntries = [
       "FAILED"
       "test_generated_value_should_be_nonzero"
@@ -66,54 +69,143 @@ let
     expectedBuilderLogEntries = [ "testPackageShouldKeepItsDeclaredName" ];
     name = "named-nix-test-failure";
   };
-  latexPackage = inputs.self.lib.mkLatexPackage {
-    inherit pkgs;
-    passthru.manuscript = ./fixtures/example/ms.tex;
-    postInstall = ''touch "$out/installed"'';
-    src = ./fixtures/example;
+  failedTreeCheck =
+    name: expectedBuilderLogEntries:
+    pkgs.testers.testBuildFailure' {
+      inherit expectedBuilderLogEntries;
+      drv = inputs.self.checks.${system}.${name}.overrideAttrs {
+        src = pkgs.runCommand "invalid-source-tree" { } ''
+          mkdir -p "$out/nested"
+          printf '{ }\n' > "$out/flake.nix"
+          touch "$out/flake.lock"
+          cp ${./fixtures/example/default.nix} "$out/nested/default.nix"
+          printf 'async def main() -> None:\n    pass\n' > "$out/nested/main.py"
+          printf '*.py\n' > "$out/.gitignore"
+          printf 'import os\n\nvalue=  1\n' > "$out/nested/extra.py"
+        '';
+      };
+      name = "tree-${name}-failure";
+    };
+  failedTyCheck = pkgs.testers.testBuildFailure' {
+    drv = consumer.checks.${system}.ty-example.overrideAttrs {
+      src = pkgs.linkFarm "invalid-python-test" {
+        "main.py" = ./fixtures/example/main.py;
+        "test_main.py" = pkgs.writeText "test_main.py" ''value: int = "wrong"'';
+      };
+    };
+    expectedBuilderLogEntries = [
+      "test_main.py"
+      "[invalid-assignment]"
+    ];
+    name = "python-test-type-error";
+  };
+  latexArtifact = import ./artifact.nix {
+    inherit pkgs repository;
+    files = [ "ms.pdf" ];
+    name = "paper";
+    package = inputs.self.lib.mkLatexPackage {
+      inherit pkgs;
+      nativeBuildInputs = [ (pkgs.texliveBasic.withPackages (ps: [ ps.latexmk ])) ];
+      postInstall = ''touch "$out/installed"'';
+      src = ./fixtures/example;
+    };
+  };
+  layout = consumer.checks.${system}.layout.overrideAttrs {
+    src = pkgs.runCommand "consumer-source" { } ''
+      cp -R ${consumer.outPath} "$out"
+      chmod u+w "$out"
+      printf '{}\n' > "$out/flake.nix"
+      touch "$out/flake.lock"
+    '';
   };
   lintTool = (import ./main.nix inputs).lint {
     inherit pkgs;
     self = consumer;
   };
   overriddenCheck = overridden.checks.${system}.example;
+  repository = "example.invalid/team/project";
 in
 pkgs.runCommand "afairesi-consumer-contract"
   {
     nativeBuildInputs = [
       failedCheck
       failedNixCheck
+      (failedTreeCheck "formatter" [
+        "nested/extra.py"
+        "+value = 1"
+      ])
+      (failedTreeCheck "layout" [ "nested/main.py: main must be synchronous" ])
+      (failedTreeCheck "lint" [
+        "nested/extra.py"
+        "F401"
+      ])
+      failedTyCheck
+      (overridden.devShells.${system}.example-test.overrideAttrs {
+        buildPhase = ''
+          test "$(hello --greeting=ready)" = ready
+          python -c 'import colorama, example, hypothesis, pytest'
+          touch "$out"
+        '';
+      })
+      layout
       consumer.checks.${system}.bash-example
       consumer.checks.${system}.pkgs-python_native-contract
       consumer.checks.${system}.nix-library
       consumer.checks.${system}.nix-tests
+      consumer.checks.${system}.ty-example
       consumer.formatter.${system}
       pkgs.git
     ];
   }
   ''
     (
-      mkdir -p "artifact checkout/fixture"
-      cd "artifact checkout"
-      git init -q
-      git remote add origin https://example.invalid/team/project.git
+      export HOME="$PWD/home"
+      checkout="$PWD/artifact checkout"
+      mkdir -p "$checkout/subdirectory"
+      cd "$checkout/subdirectory"
+      git init -q "$checkout"
+      git -C "$checkout" remote add origin "https://${repository}.git"
+      test -f ${customCheckArtifact}/custom-checked
+      ${pkgs.lib.getExe customCheckArtifact}
+      result="$checkout/bash-example/tmp/result.txt"
+      directory="$checkout/bash-example/tmp/directory.txt"
+      test "$(cat "$result")" = 'two words'
+      rm "$directory"
       test -f ${bashArtifact}/checked
-      if SKIP_RESULT=1 ${pkgs.lib.getExe bashArtifact}; then exit 1; fi
-      ${pkgs.lib.getExe bashArtifact}
-      test "$(cat bash-example/tmp/result.txt)" = 'two words'
+      if SKIP_RESULT=1 ${pkgs.lib.getExe bashArtifact} 2>missing.log; then exit 1; fi
+      grep -F "$directory" missing.log
+      : > "$result"
+      if SKIP_RESULT=1 ${pkgs.lib.getExe bashArtifact} 2>empty.log; then exit 1; fi
+      grep -F "$result" empty.log
       test "$(${pkgs.lib.getExe bashArtifact} 'first arg' --flag)" = "$(printf '%s\n' 'two words' 'first arg' --flag)"
-      cd fixture
-      if SKIP_RESULT=1 ${pkgs.lib.getExe artifact}; then exit 1; fi
-      ${pkgs.lib.getExe artifact}
-      test "$(cat tmp/result.txt)" = recorded
-      test "$(${pkgs.lib.getExe artifact} 'relative input.md')" = 'relative input.md'
+      ${pkgs.lib.getExe bashArtifact}
+      test "$(cat "$result")" = 'two words'
+      test "$(cat "$directory")" = "$PWD"
+
+      git remote set-url origin git@example.invalid:team/project.git
+      ${artifactConsumer.apps.${system}.example.program} 'two words' --flag > app-output
+      printf '%s\n' loaded "['two words', '--flag']" | cmp - app-output
+      test -d "$checkout/example/tmp"
+
+      git remote set-url origin https://example.invalid/another/project
+      destination="$HOME/${repository}/paper/tmp/ms.pdf"
+      mkdir -p "$(dirname "$destination")"
+      printf stale > "$destination"
+      if ${pkgs.lib.getExe latexArtifact} unexpected; then exit 1; fi
+      test "$(cat "$destination")" = stale
+      test "$(${pkgs.lib.getExe latexArtifact})" = "$destination"
+      head -c 5 "$destination" | grep -F '%PDF-'
+      cmp ${latexArtifact}/ms.pdf "$destination"
+      test ! -e "$checkout/paper"
     )
+    test ! -e ${example.src}/test_main.py
+    test -f ${overriddenCheck.src}/test_main.py
     test -s ${overriddenCheck}/html/index.html
     ${pkgs.python3}/bin/python - <<'PY'
     import json
     from pathlib import Path
 
-    source = Path("${example.src}/main.py")
+    source = Path("${overriddenCheck.src}/main.py")
     files = json.loads(Path("${overriddenCheck}/coverage.json").read_text())["files"]
     assert set(files) == {str(source)}
     measured = files[str(source)]
@@ -130,8 +222,7 @@ pkgs.runCommand "afairesi-consumer-contract"
     assert contexts_at('hook = "unloaded"') == {unset}
     assert contexts_at("if hook is None:") == {unset, f"{test_id}[set]"}
     PY
-    head -c 5 ${latexPackage}/ms.pdf | grep -F '%PDF-'
-    test -f ${latexPackage}/installed
+    test -f ${latexArtifact}/installed
     ${overridden.apps.${system}.nix-library.program} > published
     printf '%s\n' nix-library ${pkgs.writeText "different-name" ""} | cmp - published
     test ! -e ${pythonLibrary}/bin
@@ -158,14 +249,11 @@ pkgs.runCommand "afairesi-consumer-contract"
     assert launch(display=":0", args=["--no-open", "-p", "8761", "two words"])[1] == ["-p", "8761", "two words"]
     assert launch(display=":0", args=["-o", "/source"])[1] == ["-o", "/source"]
     PY
-    cmp ${latexPackage.manuscript} ${example}/${example.pythonModule.sitePackages}/example/ms.tex
+    cmp ${./fixtures/example/ms.tex} ${example}/${example.pythonModule.sitePackages}/example/ms.tex
     test "$(cat ${consumer.packages.${system}.nix-library})" = 42
     test "$(cat ${consumer.packages.${system}.nix-tests})" = 'tested without main.nix'
     test "$(${pkgs.lib.getExe consumer.packages.${system}.rust-native})" = 42
     unset AFAIRESI_CONSUMER_HOOK
-    expected=$(printf '%s\n' loaded "['two words', '--flag']")
-    actual=$(${consumer.apps.${system}.example.program} 'two words' --flag)
-    test "$actual" = "$expected"
     expected=$(printf '%s\n' unloaded "['two words', '--flag']")
     actual=$(${pkgs.lib.getExe example} 'two words' --flag)
     test "$actual" = "$expected"
@@ -173,19 +261,9 @@ pkgs.runCommand "afairesi-consumer-contract"
     AFAIRESI_CONSUMER_FAIL=1 ${consumer.apps.${system}.example.program} > failed-output || status=$?
     test "$status" = 23
     test ! -s failed-output
-    cp -R ${consumer.outPath} formatted
+    cp -R ${layout.src} formatted
     chmod -R u+w formatted
     cd formatted
-    printf '{}\n' > flake.nix
-    touch flake.lock
-    ${
-      (pkgs.python3.withPackages (_: [ inputs.self.packages.${system}.flake_layout ]))
-    }/bin/python - <<'PY'
-    from pathlib import Path
-    from flake_layout import validate_flake_source
-
-    validate_flake_source(Path.cwd())
-    PY
     (cd example && ${lintTool}/bin/treefmt --no-cache --on-unmatched=fatal --formatters ty-example main.py)
     printf '\nvalue: int = "wrong"  # ty: ignore[invalid-assignment]\n' >> example/main.py
     treefmt --no-cache --formatters uncomment example/main.py
@@ -237,13 +315,15 @@ pkgs.runCommand "afairesi-consumer-contract"
       a = 1;
     }
     NIX
+    printf '%s\n' '{label="second";}' > fixtures/ordered.nix
     printf '%s\n' '*' '!*/' > .gitignore
     printf '%s\n' '{' '"value": "first\nsecond",' '"items": [1, 2]' '}' > supporting/data.json
     cp supporting/data.json flake.lock
     cp flake.lock expected-lock
     git init --quiet
     git add --force .gitignore flake.lock flake.nix
-    treefmt --no-cache supporting/{ordered.nix,data.json} fixtures/{extra.py,source.py.txt} flake.lock
+    treefmt --no-cache supporting/{ordered.nix,data.json} fixtures/{ordered.nix,extra.py,source.py.txt} flake.lock
+    grep -Fx '{ label = "second"; }' fixtures/ordered.nix
     if grep -F '# Keep this explanation' fixtures/extra.py; then exit 1; fi
     grep -Fx 'import os' fixtures/extra.py
     grep -Fx 'value = 1' fixtures/extra.py
@@ -318,11 +398,15 @@ pkgs.runCommand "afairesi-consumer-contract"
     JS
     treefmt --no-cache supporting/parse.js
     ${lintTool}/bin/treefmt --no-cache supporting/parse.js
+    printf '%s\n' '{label="valid";}' > fixtures/broken.nix
+    cp fixtures/broken.nix expected-valid.nix
     printf '%s\n' '{ broken = ; } # ordinary explanation' > supporting/broken.nix
     cp supporting/broken.nix expected-broken.nix
-    if treefmt --no-cache supporting/broken.nix > broken-format.log 2>&1; then
+    if treefmt --no-cache fixtures/broken.nix supporting/broken.nix > broken-format.log 2>&1; then
       exit 1
     fi
+    grep -F 'supporting/broken.nix:1:' broken-format.log
+    cmp expected-valid.nix fixtures/broken.nix
     cmp expected-broken.nix supporting/broken.nix
     mkdir -p $out
   ''

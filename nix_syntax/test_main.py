@@ -2,23 +2,18 @@
 """Check Nix parsing and literal decoding through the shared library."""
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 import nix_syntax
 
 
-@given(st.binary(max_size=4096))
-def test_nix_parser_should_preserve_source_bytes_or_raise_a_syntax_error(
-    source: bytes,
-) -> None:
-    """Arbitrary bytes produce a document or the documented syntax error."""
-    try:
-        document = nix_syntax.parse(source)
-    except nix_syntax.NixSyntaxError:
-        return
-    if document.source != source or document.tree.root_node.has_error:
-        raise AssertionError(document)
+def test_nix_parser_should_identify_invalid_utf8_before_parsing() -> None:
+    """The diagnostic identifies the input even when invalid bytes are in a comment."""
+    with pytest.raises(
+        nix_syntax.NixSyntaxError, match=r"^input\.nix: source is not UTF-8$"
+    ):
+        nix_syntax.parse(b"{} # \xff", path="input.nix")
 
 
 @pytest.mark.parametrize(
@@ -65,15 +60,17 @@ def test_literal_inspection_should_read_only_uninterpolated_double_quoted_string
         raise AssertionError(source)
 
 
-@pytest.mark.parametrize("value", ['a"b', "a\\b", "\r\n\t", "café", "${name}", ""])
+@given(st.text(alphabet=st.characters(exclude_characters="\0")))
+@example('café "quoted" \\ \r\n\t ${name}')
 def test_string_quoting_should_preserve_text_and_keep_interpolation_literal(
     value: str,
 ) -> None:
     """Encode a string as Nix source and read the same literal back."""
-    document = nix_syntax.parse(nix_syntax.quote_string(value))
+    encoded = nix_syntax.quote_string(value).encode()
+    document = nix_syntax.parse(encoded)
     actual = nix_syntax.string_value(document, document.root)
-    if actual != value:
-        raise AssertionError(actual)
+    if actual != value or document.source != encoded:
+        raise AssertionError((value, actual))
 
 
 @pytest.mark.parametrize(

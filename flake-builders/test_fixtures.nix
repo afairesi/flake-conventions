@@ -4,27 +4,19 @@
   system,
 }:
 let
-  consumer =
-    inputs.self.lib.mkFlake {
-      inputs = {
-        flake-conventions = inputs.self;
-        self = consumer;
+  consumer = sampleFlake {
+    nixpkgs = {
+      config = {
+        allowUnfree = true;
+        cudaSupport = true;
       };
-      nixpkgs = {
-        config = {
-          allowUnfree = true;
-          cudaSupport = true;
-        };
-        overlays = [ (_: _: { afairesiContract = true; }) ];
-      };
-      systems = pkgs.lib.unique [
-        system
-        "x86_64-linux"
-      ];
-    }
-    // {
-      outPath = ./fixtures;
+      overlays = [ (_: _: { afairesiContract = true; }) ];
     };
+    systems = pkgs.lib.unique [
+      system
+      "x86_64-linux"
+    ];
+  };
   htmlPackage = inputs.self.lib.mkHtmlPackage {
     inherit pkgs;
     meta.description = "Source listing";
@@ -34,20 +26,13 @@ let
     runtimeInputs = [ (pkgs.writeShellScriptBin "http-server" ''printf '%s\0' "$@"'') ];
     src = ./fixtures/rust-native;
   };
-  overridden = inputs.self.lib.mkFlake {
-    inputs = {
-      flake-conventions = inputs.self;
-      self = overridden // {
-        packages.${system} = {
-          example = overriddenPackage;
-          nix-library = (pkgs.writeText "different-name" "").overrideAttrs {
-            passthru.publishScript = pkgs.writeText "publish.sh" ''printf '%s\n' "$@"'';
-          };
-        };
-        inherit (consumer) outPath;
+  overridden = sampleFlake {
+    overrides.packages.${system} = {
+      example = overriddenPackage;
+      nix-library = (pkgs.writeText "different-name" "").overrideAttrs {
+        passthru.publishScript = pkgs.writeText "publish.sh" ''printf '%s\n' "$@"'';
       };
     };
-    systems = [ system ];
   };
   overriddenPackage = consumer.packages.${system}.example.overridePythonAttrs (attributes: {
     checkInputs = [ pkgs.python3Packages.colorama ];
@@ -76,6 +61,37 @@ let
     '';
     src = ./fixtures/example;
   };
+  sampleFlake =
+    {
+      artifacts ? null,
+      files ? null,
+      nixpkgs ? { },
+      overrides ? { },
+      systems ? [ system ],
+    }:
+    let
+      outPath =
+        if files == null then
+          ./fixtures
+        else
+          pkgs.lib.fileset.toSource {
+            fileset = pkgs.lib.fileset.unions files;
+            root = ./fixtures;
+          };
+      sample =
+        inputs.self.lib.mkFlake {
+          inherit artifacts nixpkgs systems;
+          inputs = {
+            flake-conventions = inputs.self;
+            self = sample;
+          };
+        }
+        // {
+          inherit outPath;
+        }
+        // overrides;
+    in
+    sample;
 in
 {
   inherit
@@ -83,5 +99,6 @@ in
     htmlPackage
     overridden
     pythonLibrary
+    sampleFlake
     ;
 }

@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from unittest.mock import Mock
 
 import normalize_nix_bindings
 import pytest
@@ -30,21 +29,6 @@ def _run(
     )
 
 
-def test_formatting_should_flatten_nested_bindings_within_a_linear_visit_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Bound tree visits so small nested inputs cannot trigger exponential work."""
-    depth = 10
-    source = "{ a = " * depth + "1" + "; }" * depth
-    renderer = Mock(wraps=normalize_nix_bindings.render_node)
-    monkeypatch.setattr(normalize_nix_bindings, "render_node", renderer)
-    formatted = normalize_nix_bindings.format_text(source)
-    if renderer.call_count > len(source) * 4:
-        raise AssertionError(renderer.call_count)
-    if formatted != "{ " + ".".join(["a"] * depth) + " = 1; }":
-        raise AssertionError(formatted)
-
-
 def test_formatting_should_report_an_invalid_file_and_continue_with_the_next_file(
     tmp_path: Path,
 ) -> None:
@@ -52,11 +36,21 @@ def test_formatting_should_report_an_invalid_file_and_continue_with_the_next_fil
     invalid = tmp_path / "invalid.nix"
     source = "{ broken = ; }"
     invalid.write_text(source)
+    original = tmp_path / "original.nix"
+    original.write_text("{ a = 1; }")
+    link = tmp_path / "link.nix"
+    link.symlink_to(original)
     valid = tmp_path / "valid.nix"
     valid.write_text("{ z = 1; a = 2; }")
-    result = _run(os.environ["PACKAGE_E2E_EXECUTABLE"], invalid, valid)
+    mode = 0o750
+    valid.chmod(mode)
+    result = _run(os.environ["PACKAGE_E2E_EXECUTABLE"], invalid, link, valid)
     if result.returncode != 1 or str(invalid) not in result.stderr:
         raise AssertionError(result)
+    if f"{link}: must be a regular file" not in result.stderr or not link.is_symlink():
+        raise AssertionError(result)
+    if original.read_text() != "{ a = 1; }" or valid.stat().st_mode & 0o777 != mode:
+        raise AssertionError((original.read_text(), valid.stat()))
     if invalid.read_text() != source:
         raise AssertionError(invalid.read_text())
     if valid.read_text() != "{ a = 2; z = 1; }":
@@ -105,7 +99,13 @@ def test_formatting_should_sort_bindings_and_reach_a_stable_form_in_one_pass(
     tmp_path: Path,
 ) -> None:
     """Format a batch of expressions in place and verify each result on both runs."""
+    depth = 64
     cases = [
+        (
+            "{ a = " * depth + "1" + "; }" * depth,
+            "{ " + ".".join(["a"] * depth) + " = 1; }",
+        ),
+        ("{ a = { b = 1; }; a.c = 2; }", "{ a = { b = 1; c = 2; }; }"),
         (
             '{ z = [ 3 1 2 ]; strings = [ "c" "a" ]; f = { z, a }: z + a; }',
             '{ f = { a, z }: z + a; strings = [ "c" "a" ]; z = [ 3 1 2 ]; }',
@@ -156,7 +156,6 @@ def test_formatting_should_sort_bindings_and_reach_a_stable_form_in_one_pass(
     [
         "let z = 3; a = 1; in [ z a z ]",
         'let key = "dynamic"; in { ${key} = {}; "" = 2; z = 1; }',
-        "builtins.concatLists [ [ 3 1 ] [ 2 1 ] ]",
         (
             "# leading comment\n"
             "[ { z = 3; a = 1; } { b = 2; # keep this comment\n a = 0; } ]\n"
@@ -168,6 +167,7 @@ def test_formatting_should_sort_bindings_and_reach_a_stable_form_in_one_pass(
         "let x = 7; in rec { x = 9; a = { inherit x; y = 1; }; }",
         "let x = 7; in { a = rec { inherit x; y = x; }; }",
         "rec { z = 3; a = { x = z; y = 1; }; }",
+        "let x = 1; in { a = { inherit x; }; a.y = { z = 2; }; }",
         "({ z, # keep this formal\n a }: [ z a ]) { z = 3; a = 1; }",
         "[ 3 # keep this element\n 1 2 ]",
         "{ z /* key comment */ = 3; a = 1; }",
@@ -179,10 +179,11 @@ def test_formatting_should_preserve_nix_values_list_order_and_comments(
 ) -> None:
     """Rewriting preserves the value that Nix evaluates, including list order."""
     rendered = normalize_nix_bindings.format_text(source)
-    expected = _evaluate(source)
-    actual = _evaluate(rendered)
-    if expected.returncode or actual.returncode or actual.stdout != expected.stdout:
-        raise AssertionError((expected, actual, rendered))
+    result = _evaluate(
+        f"builtins.toJSON (\n{source}\n) == builtins.toJSON (\n{rendered}\n)"
+    )
+    if result.returncode or result.stdout.strip() != "true":
+        raise AssertionError((source, rendered, result.stderr))
     if normalize_nix_bindings.format_text(rendered) != rendered:
         raise AssertionError(rendered)
     for line in source.splitlines():

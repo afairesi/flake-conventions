@@ -4,6 +4,12 @@ let
     { pkgs, self }:
     let
       inherit (pkgs.stdenv.hostPlatform) system;
+      inherit (afairesiInputs.self.packages.${system}) normalize-nix-bindings uncomment;
+      uncommentOptions = [
+        "--config"
+        "${pkgs.writeText "uncomment.toml" ""}"
+        "--no-gitignore"
+      ];
     in
     mkTreefmtTool {
       inherit pkgs self;
@@ -36,8 +42,8 @@ let
             command = pkgs.writeShellApplication {
               name = "format-nix";
               runtimeInputs = [
-                afairesiInputs.self.packages.${system}.normalize-nix-bindings
-                afairesiInputs.self.packages.${system}.uncomment
+                normalize-nix-bindings
+                uncomment
                 pkgs.coreutils
                 pkgs.diffutils
                 pkgs.nixfmt
@@ -45,17 +51,35 @@ let
               text = ''
                 workspace=$(mktemp -d)
                 trap 'rm -rf "$workspace"' EXIT
+                sources=()
+                temporaries=()
+                validation=()
                 for source in "$@"; do
                   if [ -L "$source" ]; then
                     continue
                   fi
-                  temporary="$workspace/$(basename "$source")"
-                  cp "$source" "$temporary"
-                  nixfmt - < "$temporary" > /dev/null
-                  uncomment --config ${pkgs.writeText "uncomment.toml" ""} --no-gitignore "$temporary"
-                  normalize-nix-bindings "$temporary"
-                  nixfmt "$temporary"
-                  if ! cmp -s "$source" "$temporary"; then
+                  relative="''${#sources[@]}/''${source##*/}"
+                  install -Dm644 -- "$source" "$workspace/input/$relative"
+                  sources+=("$source")
+                  temporaries+=("$workspace/input/$relative")
+                  validation+=("$workspace/check/$relative")
+                done
+                if (( ''${#sources[@]} == 0 )); then
+                  exit 0
+                fi
+                cp -R "$workspace/input" "$workspace/check"
+                if ! nixfmt "''${validation[@]}" 2>/dev/null; then
+                  for index in "''${!sources[@]}"; do
+                    nixfmt --filename="''${sources[index]}" - < "''${temporaries[index]}" > /dev/null
+                  done
+                fi
+                uncomment ${pkgs.lib.escapeShellArgs uncommentOptions} "''${temporaries[@]}"
+                normalize-nix-bindings "''${temporaries[@]}"
+                nixfmt "''${temporaries[@]}"
+                for index in "''${!sources[@]}"; do
+                  source="''${sources[index]}"
+                  temporary="''${temporaries[index]}"
+                  if ! cmp -s -- "$source" "$temporary"; then
                     cat "$temporary" > "$source"
                   fi
                 done
@@ -99,7 +123,7 @@ let
           };
           texfmt.options = [ "--noconfig" ];
           uncomment = {
-            command = afairesiInputs.self.packages.${system}.uncomment;
+            command = uncomment;
             includes = [
               "*.py"
               "*.pyi"
@@ -121,10 +145,7 @@ let
               "*.sty"
               "*.cls"
             ];
-            options = [
-              "--config"
-              "${pkgs.writeText "uncomment.toml" ""}"
-              "--no-gitignore"
+            options = uncommentOptions ++ [
               "--ignore"
               "ty: ignore"
             ];
@@ -140,8 +161,8 @@ let
         afairesiInputs.self.packages.${pkgs.stdenv.hostPlatform.system}.flake_layout
       ]);
     in
-    pkgs.runCommand "afairesi-layout-check" { } ''
-      ${python}/bin/python - "${src}" <<'PY'
+    pkgs.runCommand "afairesi-layout-check" { inherit src; } ''
+      ${python}/bin/python - "$src" <<'PY'
       import sys
       from pathlib import Path
       from flake_layout import validate_flake_source
@@ -154,7 +175,11 @@ let
       touch "$out"
     '';
   lint =
-    { pkgs, self }:
+    {
+      pkgs,
+      self,
+      withTy ? true,
+    }:
     let
       inherit (pkgs.stdenv.hostPlatform) system;
       pythonPackageNames = (packageNamesByKind self system).python or [ ];
@@ -163,19 +188,6 @@ let
           enabled = true
           preset  = "all"
         }
-      '';
-      tyConfig = pkgs.writeText "ty.toml" ''
-        [rules]
-        all = "error"
-
-        [analysis]
-        strict-equality-semantics = true
-        strict-generic-narrowing = true
-        return-type-inference = "always"
-        respect-type-ignore-comments = false
-
-        [terminal]
-        error-on-warning = true
       '';
     in
     mkTreefmtTool {
@@ -281,17 +293,13 @@ let
             includes = [ "*.tf" ];
           };
         }
-        // pkgs.lib.genAttrs' pythonPackageNames (
+        // pkgs.lib.genAttrs' (pkgs.lib.optionals withTy pythonPackageNames) (
           name:
           let
             environment = mkTestEnvironment {
               inherit pkgs;
               packageDrv = self.packages.${system}.${name};
             };
-            sources = builtins.filter (file: builtins.pathExists (self.outPath + "/${name}/${file}")) [
-              "main.py"
-              "test_main.py"
-            ];
           in
           {
             name = "ty-${name}";
@@ -299,12 +307,8 @@ let
               command = pkgs.writeShellApplication {
                 name = "ty-${name}";
                 text = ''
-                  export PYTHONPATH=
-                  export XDG_CONFIG_HOME=${pkgs.emptyDirectory}
                   cd -- ${pkgs.lib.escapeShellArg name}
-                  exec ${pkgs.lib.getExe pkgs.ty} check \
-                    --config-file=${tyConfig} --project . --python ${environment.python}/bin/python \
-                    ${pkgs.lib.escapeShellArgs sources}
+                  ${environment.tyCommand}
                 '';
               };
               includes = [ "${name}/*.py" ];
@@ -312,6 +316,7 @@ let
           }
         );
       };
+      readOnly = true;
     };
   mkBashPackage =
     arguments@{ pkgs, src, ... }:
@@ -342,7 +347,7 @@ let
     }:
     let
       inherit (repositoryInputs) self;
-      artifactPackages = if artifacts == null then { } else artifacts.packages or { };
+      artifactPackages = artifacts.packages or { };
       buildPackage =
         system: pname:
         let
@@ -361,9 +366,9 @@ let
           }
         else
           package;
-      classified =
-        builtins.attrNames artifactPackages
-        ++ (if artifacts == null then [ ] else artifacts.otherPackages or [ ]);
+      classified = builtins.attrNames artifactPackages ++ (artifacts.otherPackages or [ ]);
+      config = nixpkgs.config or { };
+      customNixpkgs = config != { } || overlays != [ ];
       discover =
         marker:
         builtins.attrNames (
@@ -402,17 +407,17 @@ let
           result // group
         ) { } groups;
       namesByKind = lib.genAttrs systems (packageNamesByKind self);
+      overlays = nixpkgs.overlays or [ ];
       packageNames = discover "default.nix";
       packageSets = lib.genAttrs systems (
         system:
-        if (nixpkgs.config or { }) == { } && (nixpkgs.overlays or [ ]) == [ ] then
-          repositoryInputs.nixpkgs.legacyPackages.${system}
-        else
+        if customNixpkgs then
           import repositoryInputs.nixpkgs {
-            config = nixpkgs.config or { };
+            inherit config overlays;
             localSystem.system = system;
-            overlays = nixpkgs.overlays or [ ];
           }
+        else
+          repositoryInputs.nixpkgs.legacyPackages.${system}
       );
       repositoryInputs = {
         inherit (afairesiInputs) nixpkgs;
@@ -456,12 +461,23 @@ let
       );
       checks = lib.genAttrs systems (
         system:
+        let
+          packages = self.packages.${system};
+          pkgs = packageSets.${system};
+          testEnvironments = environments.${system};
+        in
         mergeChecks (
           [
             (lib.genAttrs (testedNames system "bash" "test_main.bats") (
               name:
-              packageSets.${system}.runCommand name environments.${system}.${name}.environment ''
-                cp -R ${source + "/${name}"} source
+              let
+                src = builtins.path {
+                  inherit name;
+                  path = source + "/${name}";
+                };
+              in
+              pkgs.runCommand name testEnvironments.${name}.environment ''
+                cp -R ${src} source
                 chmod -R u+w source
                 cd source
                 bats test_main.bats
@@ -471,7 +487,6 @@ let
             (lib.genAttrs (testedNames system "generic" "test_main.nix") (
               pname:
               let
-                pkgs = packageSets.${system};
                 suite = import (source + "/${pname}/test_main.nix");
                 tests =
                   if lib.isFunction suite then
@@ -483,7 +498,7 @@ let
                         pname
                         ;
                       inputs = repositoryInputs;
-                      packageDrv = self.packages.${system}.${pname};
+                      packageDrv = packages.${pname};
                     } suite { }
                   else
                     suite;
@@ -504,30 +519,42 @@ let
             (lib.genAttrs (testedNames system "python" "test_main.py") (
               name:
               pythonCheck {
-                inherit name;
-                packageDrv = self.packages.${system}.${name};
-                pkgs = packageSets.${system};
-                testEnvironment = environments.${system}.${name};
+                inherit name pkgs;
+                packageDrv = packages.${name};
+                testEnvironment = testEnvironments.${name};
               }
+            ))
+            (lib.genAttrs' (namesByKind.${system}.python or [ ]) (
+              name:
+              let
+                check = "ty-${name}";
+                environment = testEnvironments.${name};
+              in
+              lib.nameValuePair check (
+                pkgs.runCommandLocal check { inherit (environment) src; } ''
+                  cd "$src"
+                  ${environment.tyCommand}
+                  touch "$out"
+                ''
+              )
             ))
             (lib.mapAttrs' (name: shell: lib.nameValuePair "devshell-${name}" shell) self.devShells.${system})
             {
               formatter = self.formatter.${system}.passthru.tests.check;
               layout = layoutCheck {
-                pkgs = packageSets.${system};
+                inherit pkgs;
                 src = source;
               };
               lint =
                 (lint {
-                  inherit self;
-                  pkgs = packageSets.${system};
+                  inherit pkgs self;
+                  withTy = false;
                 }).passthru.tests.check;
             }
           ]
           ++ lib.mapAttrsToList (host: configuration: {
             "${host}Vm" = mkHostCheck {
-              inherit host configuration;
-              pkgs = packageSets.${system};
+              inherit host configuration pkgs;
             };
             "nixos-${host}" = configuration.config.system.build.toplevel;
           }) (hostsFor system)
@@ -539,7 +566,7 @@ let
             // lib.mapAttrs' (testName: test: lib.nameValuePair "pkgs-${name}-${testName}" test) (
               supported system (package.passthru.tests or { })
             )
-          ) (builtins.intersectAttrs (lib.genAttrs packageNames (_: null)) self.packages.${system})
+          ) (builtins.intersectAttrs (lib.genAttrs packageNames (_: null)) packages)
         )
       );
       devShells = lib.genAttrs systems (
@@ -563,7 +590,7 @@ let
             (source + "/${hostName}/configuration.nix")
             (
               { config, lib, ... }:
-              lib.optionalAttrs ((nixpkgs.config or { }) != { } || (nixpkgs.overlays or [ ]) != [ ]) {
+              lib.optionalAttrs customNixpkgs {
                 nixpkgs.pkgs = lib.mkDefault packageSets.${config.nixpkgs.hostPlatform.system};
               }
             )
@@ -775,7 +802,14 @@ let
       ...
     }:
     let
-      cliName = baseNameOf src;
+      assets = builtins.removeAttrs (builtins.readDir src) [
+        ".git"
+        ".gitignore"
+        "default.nix"
+        "main.py"
+        "test_main.py"
+      ];
+      cliName = builtins.unsafeDiscardStringContext (baseNameOf src);
       pname = builtins.replaceStrings [ "-" ] [ "_" ] cliName;
       python = pkgs.python3;
     in
@@ -845,10 +879,7 @@ let
             printf '%s\n' '#!${python.interpreter}' "from $pname import main" 'main()' > "$out/bin/${cliName}"
             chmod 755 "$out/bin/${cliName}"
           ''}
-          for asset in ${pkgs.lib.escapeShellArgs (builtins.attrNames (builtins.readDir src))}; do
-            case "$asset" in
-              main.py|default.nix|test_main.py|.gitignore|.git) continue ;;
-            esac
+          for asset in ${pkgs.lib.escapeShellArgs (builtins.attrNames assets)}; do
             cp -R "$asset" "$out/${python.sitePackages}/$pname/"
           done
           ${python.interpreter} -m compileall -q --invalidation-mode unchecked-hash \
@@ -862,9 +893,15 @@ let
           (arguments.passthru or { })
           // {
             afairesiKind = "python";
+            afairesiTestSrc = src;
           }
           // pkgs.lib.optionalAttrs (arguments ? runtimeHook) { inherit (arguments) runtimeHook; };
         pyproject = false;
+        src = pkgs.lib.cleanSourceWith {
+          inherit src;
+          filter = path: _: path != toString (src + "/test_main.py");
+          name = cliName;
+        };
       }
     );
   mkTestEnvironment =
@@ -909,8 +946,10 @@ let
         inherit dependencies python;
         shell = pkgs.mkShell {
           inputsFrom = [ packageDrv ];
-          packages = dependencies ++ [ python ];
+          packages = [ python ];
         };
+        src = packageDrv.afairesiTestSrc or packageDrv.src;
+        tyCommand = mkTyCommand { inherit pkgs python; };
       };
     }
     .${packageDrv.afairesiKind};
@@ -918,31 +957,46 @@ let
     {
       module,
       pkgs,
+      readOnly ? false,
       self,
     }:
     let
-      inherit (afairesiInputs.treefmt-nix.lib.evalModule pkgs module) config;
+      inherit
+        (afairesiInputs.treefmt-nix.lib.evalModule pkgs {
+          imports = [ module ];
+          settings.excludes = [
+            ".git/**"
+            "**/.git/**"
+          ];
+        })
+        config
+        ;
+      checkCommand = "${pkgs.lib.getExe tool} --no-cache --walk filesystem";
       tool = pkgs.writeShellApplication {
         name = "treefmt";
         passthru.tests.check =
           pkgs.runCommandLocal "treefmt-check"
             {
               meta.description = "Check the flake source tree with treefmt";
-              nativeBuildInputs = [
-                pkgs.git
-                pkgs.git-lfs
-              ];
+              src = self.outPath;
             }
             ''
               export HOME="$TMPDIR"
+              export RUFF_CACHE_DIR="$TMPDIR/ruff-cache"
               export LC_ALL=${if pkgs.stdenv.hostPlatform.isDarwin then "en_US.UTF-8" else "C.UTF-8"}
-              cp -R ${self.outPath} project
-              chmod -R u+w project
-              cd project
-              git init --quiet
-              git add --force -- .
-              ${pkgs.lib.getExe tool} --no-cache
-              git diff --exit-code
+              ${
+                if readOnly then
+                  ''
+                    ${checkCommand} --working-dir "$src"
+                  ''
+                else
+                  ''
+                    cp -R "$src" project
+                    chmod -R u+w project
+                    ${checkCommand} --working-dir project
+                    ${pkgs.lib.getExe pkgs.git} diff --no-index --exit-code -- "$src" project
+                  ''
+              }
               touch "$out"
             '';
         runtimeInputs = [ pkgs.git ];
@@ -953,6 +1007,32 @@ let
       };
     in
     tool;
+  mkTyCommand =
+    { pkgs, python }:
+    let
+      tyConfig = pkgs.writeText "ty.toml" ''
+        [rules]
+        all = "error"
+
+        [analysis]
+        strict-equality-semantics = true
+        strict-generic-narrowing = true
+        return-type-inference = "always"
+        respect-type-ignore-comments = false
+
+        [terminal]
+        error-on-warning = true
+      '';
+    in
+    ''
+      export PYTHONPATH=
+      export XDG_CONFIG_HOME=${pkgs.emptyDirectory}
+      sources=(main.py)
+      if [[ -f test_main.py ]]; then sources+=(test_main.py); fi
+      ${pkgs.lib.getExe pkgs.ty} check \
+        --config-file=${tyConfig} --project . --python ${python}/bin/python \
+        "''${sources[@]}"
+    '';
   packageNamesByKind =
     self: system:
     let
@@ -976,7 +1056,6 @@ let
       pytestPlugin = pkgs.writeTextDir "_afairesi_coverage_support.py" ''
         import os
         from collections.abc import Generator
-        from pathlib import Path
 
         import coverage
         import pytest
@@ -988,23 +1067,6 @@ let
             """Set reproducible Hypothesis defaults before loading package tests."""
             settings.register_profile("afairesi", max_examples=100, derandomize=True)
             settings.load_profile("afairesi")
-
-
-        def remap_coverage_paths(installed_path: str) -> None:
-            """Combine installed-module coverage with the corresponding source file."""
-            data = coverage.CoverageData()
-            data.read()
-            mapped = coverage.CoverageData(basename=".coverage-mapped")
-            mapped.update(
-                data,
-                map_path=lambda path: (
-                    os.environ["src"] + "/main.py"
-                    if path == installed_path
-                    else path
-                ),
-            )
-            mapped.write()
-            Path(mapped.data_filename()).replace(data.data_filename())
 
 
         @pytest.hookimpl(wrapper=True)
@@ -1030,7 +1092,7 @@ let
     pkgs.runCommand "${name}-coverage"
       (
         {
-          inherit (packageDrv) src;
+          inherit (testEnvironment) src;
           nativeBuildInputs = testEnvironment.dependencies ++ [ testEnvironment.python ];
         }
         // pkgs.lib.optionalAttrs (packageDrv.meta ? mainProgram) {
@@ -1047,7 +1109,7 @@ let
         context = \$AFAIRESI_TEST_CONTEXT
         parallel = true
         branch = true
-        data_file = $out/.coverage
+        data_file = $TMPDIR/.coverage
         source =
             $src
             ${installedModule}
@@ -1057,14 +1119,41 @@ let
         export PYTHONPATH="${startup}:${pytestPlugin}:${pythonModule.pkgs.coverage}/${pythonModule.sitePackages}:$PYTHONPATH"
         export HOME="$(mktemp -d)"
         cd "$out"
-        "${testEnvironment.python}/bin/python" -m pytest -p _afairesi_coverage_support -p no:cacheprovider \
+        ${pythonModule.interpreter} -c '
+        import sys
+        from importlib.metadata import entry_points
+
+        import pytest
+
+        args = sys.argv[1:]
+        plugins = [ep.name for ep in entry_points(group="pytest11")]
+        if pytest.version_tuple >= (8, 4) and plugins == ["hypothesispytest"]:
+            args.extend(["--disable-plugin-autoload", "-p", "hypothesispytest"])
+        raise SystemExit(pytest.main(args))
+        ' -p _afairesi_coverage_support -p no:cacheprovider \
           --import-mode=importlib --durations=10 --maxfail=1 "$src/test_main.py"
         export COVERAGE_RCFILE="$COVERAGE_PROCESS_START"
         unset COVERAGE_PROCESS_START
-        python -m coverage combine
-        python -c 'from _afairesi_coverage_support import remap_coverage_paths; remap_coverage_paths("${installedModule}/__init__.py")'
-        python -m coverage html --show-contexts -d "$out/html"
-        python -m coverage json --show-contexts -o "$out/coverage.json"
+        ${pythonModule.interpreter} - <<'PY'
+        import os
+
+        import coverage
+
+        combined = coverage.Coverage()
+        combined.combine(strict=True)
+        report = coverage.Coverage(data_file=".coverage")
+        report.get_data().update(
+            combined.get_data(),
+            map_path=lambda path: (
+                os.environ["src"] + "/main.py"
+                if path == "${installedModule}/__init__.py"
+                else path
+            ),
+        )
+        report.save()
+        report.html_report(directory="html", show_contexts=True)
+        report.json_report(outfile="coverage.json", show_contexts=True)
+        PY
       '';
   ruffTarget =
     pkgs: "--target-version=py${builtins.replaceStrings [ "." ] [ "" ] pkgs.python3.pythonVersion}";
