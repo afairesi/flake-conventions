@@ -1,28 +1,8 @@
 # Package roles and artifacts
 
-In `mkFlake`, classify each top-level package once by its primary purpose. List file generators in `packages`. For the rest, use `server` for a service, `cli` for an interactive or command-line tool, `job` for a bounded operation and `library` for a dependency without an executable.
+In `mkFlake`, set `artifacts.repository` relative to the user’s home directory. Follow the [role examples](test_fixtures.nix) for commands, jobs and libraries or the [generator examples](test_consumer.nix) for file outputs. Use `server` for a service. Native executables need `meta.mainProgram`.
 
-```nix
-artifacts = {
-  repository = "github.com/owner/project";
-  packages = {
-    film = [ "film.mp4" ];
-    forecast = [ ];
-  };
-  roles = {
-    convert = "cli";
-    dashboard = "server";
-    publish = "job";
-    types = "library";
-  };
-  externalEffects = {
-    film = "Uploads the video when --publish is supplied.";
-    publish = "Sends the report to subscribers by email.";
-  };
-};
-```
-
-Set `repository` relative to the user's home directory. For native executables, declare `meta.mainProgram`. See the [builder tests](test_main.nix) for accepted roles and package combinations.
+The [builder tests](test_main.nix) specify valid declarations, output paths and `externalEffects`.
 
 ## External effects
 
@@ -38,6 +18,6 @@ nix eval --json .#packages.x86_64-linux --apply 'builtins.mapAttrs (_: p: { inhe
 
 Write exports under `FLAKE_ARTIFACT_DIR`. The [launcher](artifact.nix) uses `<checkout>/<package>/tmp` when the Git origin matches, otherwise it uses `$HOME/<repository>/<package>/tmp`. Relative inputs resolve from the caller's working directory.
 
-Declare the nonempty files expected after a successful no-argument run. Use `[ ]` for input-dependent filenames. Pure LaTeX generators publish `ms.pdf` automatically. Run trusted generators in a checkout you control. Path checks provide no isolation or guarantee of freshness.
+Declare the nonempty files expected after a successful no-argument run. Pure LaTeX generators publish `ms.pdf` automatically. Run trusted generators in a checkout you control. Path checks provide no isolation or guarantee of freshness.
 
 For a self-contained generator, set `passthru.artifactCheck` to a shell snippet that inspects `$directory` and `$package` after a run with a temporary home. For jobs requiring credentials, external data or GPUs, use a reduced test workload. See the [consumer tests](test_consumer.nix) for examples.

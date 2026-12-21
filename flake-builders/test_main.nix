@@ -78,13 +78,9 @@ in
   testAppsShouldUseRunFollowedByThePackageNameWhenADescriptionIsMissing =
     check "Run example"
       overridden.apps.${system}.example.meta.description;
-  testArtifactDestinationsShouldStayWithinTheCheckout = check true (
+  testArtifactFilenamesShouldAllowSubdirectoriesButRejectParentTraversal = check true (
     acceptsArtifacts { packages.bash-example = [ "nested/result.txt" ]; }
     && !acceptsArtifacts { packages.bash-example = [ "../escape" ]; }
-    && !acceptsArtifacts {
-      packages.bash-example = [ ];
-      repository = "/absolute";
-    }
   );
   testArtifactPathsShouldStayInsideTheCheckout =
     let
@@ -124,6 +120,10 @@ in
         "path/."
       ]
     );
+  testArtifactRepositoryShouldRejectAnAbsolutePath = check false (acceptsArtifacts {
+    packages.bash-example = [ ];
+    repository = "/absolute";
+  });
   testChecksShouldIncludeTheFormatterAndAllPackages = check true (
     checks.formatter == consumer.formatter.${system}.passthru.tests.check
     && pkgs.lib.all (name: checks."pkgs-${name}" == packages.${name}) (builtins.attrNames packages)
@@ -153,39 +153,8 @@ in
       "nixos-example"
     ]
   )) (builtins.attrNames checks);
-  testEffectsShouldDescribeKnownPackages =
-    let
-      accepts =
-        externalEffects:
-        acceptsArtifacts {
-          inherit externalEffects;
-          roles.bash-example = "job";
-        };
-    in
-    check true (
-      accepts { bash-example = "Sends email."; }
-      && !accepts { absent = "Sends email."; }
-      && !accepts { bash-example = " "; }
-      && !accepts { bash-example = "line\nbreak"; }
-      && !accepts { bash-example = true; }
-    );
-  testEmptyRepositoryShouldExposeOnlyRepositoryChecksAndAFormatter = check true (
-    builtins.attrNames empty.checks.${system} == [
-      "formatter"
-      "layout"
-      "lint"
-    ]
-    && builtins.attrNames empty.formatter == [ system ]
-    && empty.apps.${system} == { }
-    && empty.devShells.${system} == { }
-    && empty.nixosConfigurations == { }
-    && empty.packages.${system} == { }
-  );
-  testEveryPackageShouldHaveOneRole = check true (
-    acceptsArtifacts { roles.bash-example = "job"; }
-    && acceptsArtifacts { roles.bash-example = "server"; }
-    && !acceptsArtifacts { }
-    && !acceptsArtifacts {
+  testDeclarationsShouldRejectUnknownFieldsAndPackageNames = check true (
+    !acceptsArtifacts {
       otherPackages = [ "bash-example" ];
       roles.bash-example = "job";
     }
@@ -199,17 +168,57 @@ in
         bash-example = "cli";
       };
     }
-    && !acceptsArtifacts { roles.bash-example = "unknown"; }
-    && !acceptsArtifacts { roles.bash-example = "artifact"; }
-    && !acceptsArtifacts { roles.bash-example = "library"; }
+  );
+  testEmptyRepositoryShouldExposeOnlyRepositoryChecksAndAFormatter = check true (
+    builtins.attrNames empty.checks.${system} == [
+      "formatter"
+      "layout"
+      "lint"
+    ]
+    && builtins.attrNames empty.formatter == [ system ]
+    && empty.apps.${system} == { }
+    && empty.devShells.${system} == { }
+    && empty.nixosConfigurations == { }
+    && empty.packages.${system} == { }
+  );
+  testExecutablesShouldHaveOneValidRoleOrAnOutputList = check true (
+    !acceptsArtifacts { }
     && !acceptsArtifacts {
       packages.bash-example = [ ];
       roles.bash-example = "job";
     }
+    && !acceptsArtifacts { roles.bash-example = "artifact"; }
+    && !acceptsArtifacts { roles.bash-example = "library"; }
+    && !acceptsArtifacts { roles.bash-example = "unknown"; }
   );
+  testExternalEffectsShouldBeSingleLineDescriptionsOfKnownPackages =
+    let
+      accepts =
+        externalEffects:
+        acceptsArtifacts {
+          inherit externalEffects;
+          roles.bash-example = "job";
+        };
+    in
+    check true (
+      !accepts { absent = "Sends email."; }
+      && !accepts { bash-example = " "; }
+      && !accepts { bash-example = "line\nbreak"; }
+      && !accepts { bash-example = true; }
+    );
   testFormatterShouldBeAvailableOnEveryPackageSystem = check (builtins.attrNames consumer.packages) (
     builtins.attrNames consumer.formatter
   );
+  testGeneratorsWithAnEmptyOutputListShouldRetainTheirDeclaredEffects =
+    let
+      artifact = packageFor {
+        externalEffects.bash-example = "Publishes results.";
+        packages.bash-example = [ ];
+      };
+    in
+    check true (
+      artifact.afairesiRole == "artifact" && artifact.afairesiExternalEffects == "Publishes results."
+    );
   testHTMLPackagesShouldPreserveTheSuppliedDescription = check "Source listing" htmlPackage.meta.description;
   testHostsShouldReceiveConsumerConfigurationAndOverlays =
     let
@@ -234,15 +243,12 @@ in
   );
   testPackageRolesAndEffectsShouldNotChangeBuilds =
     let
-      artifact = packageFor {
-        externalEffects.bash-example = "Publishes results.";
-        packages.bash-example = [ ];
-      };
       command = packageFor { roles.bash-example = "cli"; };
       job = packageFor {
         externalEffects.bash-example = "Sends email.";
         roles.bash-example = "job";
       };
+      server = packageFor { roles.bash-example = "server"; };
     in
     check true (
       packages.nix-library.afairesiRole == "library"
@@ -251,8 +257,8 @@ in
       && job.afairesiRole == "job"
       && job.afairesiExternalEffects == "Sends email."
       && job.drvPath == command.drvPath
-      && artifact.afairesiRole == "artifact"
-      && artifact.afairesiExternalEffects == "Publishes results."
+      && server.afairesiRole == "server"
+      && server.drvPath == command.drvPath
     );
   testPythonBuilderShouldRequireImportableModuleNames = check false (
     pkgs.lib.any (src: acceptsPythonPackage { inherit src; }) [
