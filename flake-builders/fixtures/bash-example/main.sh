@@ -1,6 +1,10 @@
 if (($# == 0)) && [[ -v FLAKE_ARTIFACT_DIR ]]; then
   if [[ ! -v SKIP_RESULT ]]; then
-    hello --greeting="$GREETING" >"$FLAKE_ARTIFACT_DIR/result.txt"
+    if [[ -v LINK_RESULT ]]; then
+      ln -s "$LINK_RESULT" "$FLAKE_ARTIFACT_DIR/result.txt"
+    else
+      hello --greeting="$GREETING" >"$FLAKE_ARTIFACT_DIR/result.txt"
+    fi
     printf '%s\n' "$PWD" >"$FLAKE_ARTIFACT_DIR/directory.txt"
   fi
   exit 0

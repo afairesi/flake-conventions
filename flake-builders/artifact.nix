@@ -11,16 +11,40 @@ let
   launcher = pkgs.writeShellScript "${name}-artifacts" ''
     set -euo pipefail
     repository=${lib.escapeShellArg repository}
-    checkout="$HOME/$repository"
+    base="''${HOME:?HOME must name an absolute directory}"
+    [[ "$base" = /* ]] || { echo "HOME must be absolute" >&2; exit 1; }
+    checkout="$base/$repository"
     if worktree=$(${pkgs.gitMinimal}/bin/git rev-parse --show-toplevel 2>/dev/null) &&
        origin=$(${pkgs.gitMinimal}/bin/git -C "$worktree" remote get-url origin 2>/dev/null); then
       case "''${origin%.git}" in
-        "https://$repository"|"ssh://git@$repository"|"git@''${repository%%/*}:''${repository#*/}") checkout="$worktree" ;;
+        "https://$repository"|"ssh://git@$repository"|"git@''${repository%%/*}:''${repository#*/}") base="$worktree"; checkout="$worktree" ;;
       esac
     fi
     export FLAKE_ARTIFACT_DIR="$checkout"/${lib.escapeShellArg name}/tmp
     bin=$(${pkgs.coreutils}/bin/dirname -- "$(${pkgs.coreutils}/bin/realpath -- "$0")")
-    ${pkgs.coreutils}/bin/mkdir -p -- "$FLAKE_ARTIFACT_DIR"
+    check_path() {
+      local path=$1
+      while [[ "$path" != "$base" ]]; do
+        if [[ -L "$path" ]]; then
+          printf 'Refusing symbolic link at %s\n' "$path" >&2
+          exit 1
+        fi
+        path=''${path%/*}
+      done
+    }
+    check_file() {
+      check_path "$1"
+      if [[ -e "$1" ]] && [[ ! -f "$1" || $(${pkgs.coreutils}/bin/stat -c %h -- "$1") != 1 ]]; then
+        printf 'Refusing unsafe artifact at %s\n' "$1" >&2
+        exit 1
+      fi
+    }
+    files=(${lib.escapeShellArgs files})
+    check_path "$FLAKE_ARTIFACT_DIR"
+    for file in "''${files[@]}"; do
+      check_file "$FLAKE_ARTIFACT_DIR/$file"
+    done
+    (umask 077; ${pkgs.coreutils}/bin/mkdir -p -- "$FLAKE_ARTIFACT_DIR")
     ${
       if isLatex then
         ''
@@ -42,8 +66,9 @@ let
           "$program"
         ''
     }
-    for file in ${lib.escapeShellArgs files}; do
+    for file in "''${files[@]}"; do
       expected="$FLAKE_ARTIFACT_DIR/$file"
+      check_file "$expected"
       if [[ ! -f "$expected" || ! -s "$expected" ]]; then
         printf 'Expected a nonempty artifact at %s\n' "$expected" >&2
         exit 1
@@ -52,16 +77,24 @@ let
   '';
   main = package.meta.mainProgram or name;
   phase = if package.afairesiKind or "" == "bash" then "checkPhase" else "postFixup";
-  validPath =
+  validComponent =
     value:
     builtins.isString value
-    && lib.all (part: part != "." && part != ".." && builtins.match "[A-Za-z0-9._+-]+" part != null) (
-      lib.splitString "/" value
-    );
+    && !(builtins.elem (lib.toLower value) [
+      "."
+      ".."
+      ".git"
+    ])
+    && builtins.match "[A-Za-z0-9._+-]+" value != null;
+  validPath = value: builtins.isString value && lib.all validComponent (lib.splitString "/" value);
 in
 assert lib.assertMsg (
-  validPath repository && lib.all validPath files
-) "Artifact repository and file names must be safe relative paths";
+  validComponent name
+  && validComponent main
+  && validPath repository
+  && builtins.isList files
+  && lib.all validPath files
+) "Artifact package and executable names must be safe components and paths must be relative";
 package.overrideAttrs (previous: {
   ${phase} =
     (previous.${phase} or "")

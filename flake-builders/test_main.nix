@@ -12,18 +12,7 @@ let
     pythonLibrary
     sampleFlake
     ;
-  acceptsArtifacts =
-    declaration:
-    let
-      sample = sampleFlake {
-        artifacts = {
-          repository = "example.invalid/team/project";
-        }
-        // declaration;
-        files = [ ./fixtures/bash-example ];
-      };
-    in
-    (builtins.tryEval sample.packages.${system}.bash-example.drvPath).success;
+  acceptsArtifacts = declaration: (builtins.tryEval (packageFor declaration).drvPath).success;
   acceptsPythonPackage =
     attributes:
     (builtins.tryEval (
@@ -38,7 +27,19 @@ let
   apps = consumer.apps.${system};
   check = expected: expr: { inherit expected expr; };
   checks = consumer.checks.${system};
-  empty = sampleFlake { files = [ ]; };
+  empty = sampleFlake {
+    artifacts = { };
+    files = [ ];
+  };
+  packageFor =
+    declaration:
+    (sampleFlake {
+      artifacts = {
+        repository = "example.invalid/team/project";
+      }
+      // declaration;
+      files = [ ./fixtures/bash-example ];
+    }).packages.${system}.bash-example;
   packages = consumer.packages.${system};
 in
 {
@@ -49,6 +50,10 @@ in
       checksFor =
         extraFiles:
         (sampleFlake {
+          artifacts.roles = {
+            bash-example = "cli";
+            example = "cli";
+          };
           files = [
             ./fixtures/bash-example
             ./fixtures/example/default.nix
@@ -73,20 +78,6 @@ in
   testAppsShouldUseRunFollowedByThePackageNameWhenADescriptionIsMissing =
     check "Run example"
       overridden.apps.${system}.example.meta.description;
-  testArtifactDeclarationsShouldIncludeEveryPackageExactlyOnce =
-    let
-      names = [ "bash-example" ];
-    in
-    check true (
-      acceptsArtifacts { otherPackages = names; }
-      && !acceptsArtifacts { }
-      && !acceptsArtifacts { otherPackages = names ++ [ "absent" ]; }
-      && !acceptsArtifacts { otherPackages = names ++ names; }
-      && !acceptsArtifacts {
-        otherPackages = names;
-        packages.bash-example = [ ];
-      }
-    );
   testArtifactDestinationsShouldStayWithinTheCheckout = check true (
     acceptsArtifacts { packages.bash-example = [ "nested/result.txt" ]; }
     && !acceptsArtifacts { packages.bash-example = [ "../escape" ]; }
@@ -95,6 +86,44 @@ in
       repository = "/absolute";
     }
   );
+  testArtifactPathsShouldStayInsideTheCheckout =
+    let
+      accepts =
+        args:
+        (builtins.tryEval
+          (import ./artifact.nix (
+            {
+              inherit pkgs;
+              files = [ "nested/result.txt" ];
+              name = "bash-example";
+              package = packages.bash-example;
+              repository = "example.invalid/team/project";
+            }
+            // args
+          )).drvPath
+        ).success;
+    in
+    check true (
+      accepts { }
+      && !accepts { name = "../other"; }
+      && !accepts { name = "unsafe$variable"; }
+      && !accepts {
+        package = packages.bash-example // {
+          meta.mainProgram = "dir/program";
+        };
+      }
+      && !accepts { repository = "team/../other"; }
+      && !accepts { files = "result.txt"; }
+      && !pkgs.lib.any (file: accepts { files = [ file ]; }) [
+        ""
+        "/absolute"
+        "a//b"
+        "a/../b"
+        ".git/config"
+        "a/"
+        "path/."
+      ]
+    );
   testChecksShouldIncludeTheFormatterAndAllPackages = check true (
     checks.formatter == consumer.formatter.${system}.passthru.tests.check
     && pkgs.lib.all (name: checks."pkgs-${name}" == packages.${name}) (builtins.attrNames packages)
@@ -124,6 +153,22 @@ in
       "nixos-example"
     ]
   )) (builtins.attrNames checks);
+  testEffectsShouldDescribeKnownPackages =
+    let
+      accepts =
+        externalEffects:
+        acceptsArtifacts {
+          inherit externalEffects;
+          roles.bash-example = "job";
+        };
+    in
+    check true (
+      accepts { bash-example = "Sends email."; }
+      && !accepts { absent = "Sends email."; }
+      && !accepts { bash-example = " "; }
+      && !accepts { bash-example = "line\nbreak"; }
+      && !accepts { bash-example = true; }
+    );
   testEmptyRepositoryShouldExposeOnlyRepositoryChecksAndAFormatter = check true (
     builtins.attrNames empty.checks.${system} == [
       "formatter"
@@ -135,6 +180,32 @@ in
     && empty.devShells.${system} == { }
     && empty.nixosConfigurations == { }
     && empty.packages.${system} == { }
+  );
+  testEveryPackageShouldHaveOneRole = check true (
+    acceptsArtifacts { roles.bash-example = "job"; }
+    && acceptsArtifacts { roles.bash-example = "server"; }
+    && !acceptsArtifacts { }
+    && !acceptsArtifacts {
+      otherPackages = [ "bash-example" ];
+      roles.bash-example = "job";
+    }
+    && !acceptsArtifacts {
+      externalEffect.bash-example = "Sends email.";
+      roles.bash-example = "job";
+    }
+    && !acceptsArtifacts {
+      roles = {
+        absent = "cli";
+        bash-example = "cli";
+      };
+    }
+    && !acceptsArtifacts { roles.bash-example = "unknown"; }
+    && !acceptsArtifacts { roles.bash-example = "artifact"; }
+    && !acceptsArtifacts { roles.bash-example = "library"; }
+    && !acceptsArtifacts {
+      packages.bash-example = [ ];
+      roles.bash-example = "job";
+    }
   );
   testFormatterShouldBeAvailableOnEveryPackageSystem = check (builtins.attrNames consumer.packages) (
     builtins.attrNames consumer.formatter
@@ -161,6 +232,28 @@ in
     checks.pkgs-python_native-contract == packages.python_native.passthru.tests.contract
     && !(overridden.checks.${system} ? pkgs-example-unavailable)
   );
+  testPackageRolesAndEffectsShouldNotChangeBuilds =
+    let
+      artifact = packageFor {
+        externalEffects.bash-example = "Publishes results.";
+        packages.bash-example = [ ];
+      };
+      command = packageFor { roles.bash-example = "cli"; };
+      job = packageFor {
+        externalEffects.bash-example = "Sends email.";
+        roles.bash-example = "job";
+      };
+    in
+    check true (
+      packages.nix-library.afairesiRole == "library"
+      && command.afairesiRole == "cli"
+      && command.afairesiExternalEffects == null
+      && job.afairesiRole == "job"
+      && job.afairesiExternalEffects == "Sends email."
+      && job.drvPath == command.drvPath
+      && artifact.afairesiRole == "artifact"
+      && artifact.afairesiExternalEffects == "Publishes results."
+    );
   testPythonBuilderShouldRequireImportableModuleNames = check false (
     pkgs.lib.any (src: acceptsPythonPackage { inherit src; }) [
       "/invalid/123"

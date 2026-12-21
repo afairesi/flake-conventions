@@ -182,12 +182,44 @@ pkgs.runCommand "afairesi-consumer-contract"
       test "$(cat "$result")" = 'two words'
       test "$(cat "$directory")" = "$PWD"
 
+      outside="$PWD/outside"
+      mkdir "$outside"
+      printf untouched > "$outside/result.txt"
+      refuse_unsafe() {
+        if ${pkgs.lib.getExe bashArtifact} 2>unsafe.log; then exit 1; fi
+        grep -F 'Refusing' unsafe.log
+        test "$(cat "$outside/result.txt")" = untouched
+        test ! -e "$outside/directory.txt"
+      }
+      rm "$result"
+      ln -s "$outside/result.txt" "$result"
+      refuse_unsafe
+      rm "$result"
+      ln "$outside/result.txt" "$result"
+      refuse_unsafe
+      rm "$result"
+      LINK_RESULT="$outside/result.txt" refuse_unsafe
+      rm "$result" "$directory"
+      rmdir "$checkout/bash-example/tmp"
+      ln -s "$outside" "$checkout/bash-example/tmp"
+      refuse_unsafe
+      rm "$checkout/bash-example/tmp"
+      rmdir "$checkout/bash-example"
+      ln -s "$outside" "$checkout/bash-example"
+      refuse_unsafe
+      test ! -e "$outside/tmp"
+
       git remote set-url origin git@example.invalid:team/project.git
       ${artifactConsumer.apps.${system}.example.program} 'two words' --flag > app-output
       printf '%s\n' loaded "['two words', '--flag']" | cmp - app-output
       test -d "$checkout/example/tmp"
 
       git remote set-url origin https://example.invalid/another/project
+      mkdir -p "$HOME"
+      ln -s "$outside" "$HOME/example.invalid"
+      refuse_unsafe
+      test ! -e "$outside/team"
+      rm "$HOME/example.invalid"
       destination="$HOME/${repository}/paper/tmp/ms.pdf"
       mkdir -p "$(dirname "$destination")"
       printf stale > "$destination"

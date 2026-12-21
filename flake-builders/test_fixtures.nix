@@ -63,7 +63,18 @@ let
   };
   sampleFlake =
     {
-      artifacts ? null,
+      artifacts ? {
+        repository = "example.invalid/team/project";
+        roles = {
+          bash-example = "job";
+          example = "cli";
+          nix-library = "library";
+          nix-tests = "library";
+          python_native = "library";
+          rust-native = "cli";
+          unavailable = "library";
+        };
+      },
       files ? null,
       nixpkgs ? { },
       overrides ? { },

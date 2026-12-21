@@ -336,7 +336,7 @@ let
     );
   mkFlake =
     {
-      artifacts ? null,
+      artifacts ? { },
       inputs,
       nixpkgs ? { },
       systems ? [
@@ -351,22 +351,54 @@ let
       buildPackage =
         system: pname:
         let
+          isArtifact = builtins.hasAttr pname artifactPackages;
+          kind = package.afairesiKind or "generic";
           package = lib.callPackageWith {
             inherit system pname pkgs;
             inputs = repositoryInputs;
           } (source + "/${pname}/default.nix") { };
           pkgs = packageSets.${system};
+          result =
+            if isArtifact then
+              import ./artifact.nix {
+                inherit package pkgs;
+                inherit (artifacts) repository;
+                files = artifactPackages.${pname};
+                name = pname;
+              }
+            else
+              package;
+          role = if isArtifact then "artifact" else roles.${pname};
+          runnable = kind == "latex" || package ? meta.mainProgram;
         in
-        if builtins.hasAttr pname artifactPackages then
-          import ./artifact.nix {
-            inherit package pkgs;
-            inherit (artifacts) repository;
-            files = artifactPackages.${pname};
-            name = pname;
-          }
-        else
-          package;
-      classified = builtins.attrNames artifactPackages ++ (artifacts.otherPackages or [ ]);
+        assert lib.assertMsg (
+          runnable == (role != "library")
+          && (kind != "html" || role == "server")
+          && (kind != "latex" || isArtifact)
+        ) "Package ${pname} cannot have role ${role} with its ${kind} builder and executable setting";
+        assert lib.assertMsg (
+          !(package ? artifactCheck) || (isArtifact && !(package ? passthru.tests.artifact))
+        ) "Only artifact generators without an existing artifact test can set passthru.artifactCheck";
+        result.overrideAttrs (previous: {
+          passthru =
+            (previous.passthru or { })
+            // {
+              afairesiExternalEffects = externalEffects.${pname} or null;
+              afairesiRole = role;
+            }
+            // lib.optionalAttrs (package ? artifactCheck) {
+              tests = (previous.passthru.tests or { }) // {
+                artifact = pkgs.runCommand "${pname}-artifact" { package = result; } ''
+                  export HOME="$TMPDIR"
+                  directory="$HOME"/${lib.escapeShellArg "${artifacts.repository}/${pname}/tmp"}
+                  ${lib.getExe result}
+                  ${package.artifactCheck}
+                  touch "$out"
+                '';
+              };
+            };
+        });
+      classified = builtins.attrNames artifactPackages ++ builtins.attrNames roles;
       config = nixpkgs.config or { };
       customNixpkgs = config != { } || overlays != [ ];
       discover =
@@ -391,11 +423,28 @@ let
             }
           )
       );
+      externalEffects = artifacts.externalEffects or { };
       hostsFor =
         system:
         lib.filterAttrs (_: configuration: configuration.pkgs.stdenv.hostPlatform.system == system) (
           self.nixosConfigurations or { }
         );
+      invalidEffects = lib.filterAttrs (
+        name: effect:
+        !(builtins.elem name packageNames)
+        || !builtins.isString effect
+        || builtins.match ".*[^[:space:]].*" effect == null
+        || builtins.match "[^[:cntrl:]]*" effect == null
+      ) externalEffects;
+      invalidRoles = lib.filterAttrs (
+        _: role:
+        !(builtins.elem role [
+          "server"
+          "cli"
+          "job"
+          "library"
+        ])
+      ) roles;
       lib = repositoryInputs.nixpkgs.lib;
       mergeChecks =
         groups:
@@ -423,6 +472,7 @@ let
         inherit (afairesiInputs) nixpkgs;
       }
       // inputs;
+      roles = artifacts.roles or { };
       source = self.outPath;
       supported =
         system: lib.filterAttrs (_: lib.meta.availableOn packageSets.${system}.stdenv.hostPlatform);
@@ -611,8 +661,20 @@ let
           );
           packages = supported system (lib.genAttrs packageNames (buildPackage system));
         in
-        assert lib.assertMsg (artifacts == null || lib.sort builtins.lessThan classified == packageNames) (
-          "Classify each package once in artifacts.packages or artifacts.otherPackages. "
+        assert lib.assertMsg (
+          builtins.removeAttrs artifacts [
+            "repository"
+            "packages"
+            "roles"
+            "externalEffects"
+          ] == { }
+        ) "Use only repository, packages, roles and externalEffects in artifacts";
+        assert lib.assertMsg (invalidRoles == { })
+          "Use server, cli, job or library in artifacts.roles. Declare generators in artifacts.packages. Invalid roles for ${builtins.toJSON (builtins.attrNames invalidRoles)}";
+        assert lib.assertMsg (invalidEffects == { })
+          "artifacts.externalEffects requires a nonempty description for a known package. Invalid entries: ${builtins.toJSON (builtins.attrNames invalidEffects)}";
+        assert lib.assertMsg (lib.sort builtins.lessThan classified == packageNames) (
+          "Classify each package once in artifacts.packages or artifacts.roles. "
           + "Missing: ${builtins.toJSON (lib.subtractLists classified packageNames)}; "
           + "unknown: ${builtins.toJSON (lib.subtractLists packageNames classified)}; "
           + "duplicates: ${
