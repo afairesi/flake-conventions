@@ -241,6 +241,53 @@ in
     checks.pkgs-python_native-contract == packages.python_native.passthru.tests.contract
     && !(overridden.checks.${system} ? pkgs-example-unavailable)
   );
+  testPackageDeclarationsShouldKeepRolesOutputsAndEffectsTogether =
+    let
+      accepts = entry: acceptsArtifacts { packages.bash-example = entry; };
+      command = packageFor {
+        packages.bash-example = {
+          externalEffects = "Writes files.";
+          role = "job";
+        };
+      };
+      generator = packageFor {
+        packages.bash-example = {
+          externalEffects = "Publishes results.";
+          files = [ ];
+        };
+      };
+    in
+    check true (
+      command.afairesiRole == "job"
+      && command.afairesiExternalEffects == "Writes files."
+      && generator.afairesiRole == "artifact"
+      && generator.afairesiExternalEffects == "Publishes results."
+      && !accepts {
+        files = [ ];
+        role = "job";
+      }
+      && !accepts { files = "result"; }
+      && !accepts {
+        effect = "Writes.";
+        role = "job";
+      }
+      && !accepts { externalEffects = "Writes."; }
+      && !accepts {
+        externalEffects = " ";
+        role = "job";
+      }
+      && !acceptsArtifacts {
+        packages.bash-example.role = "cli";
+        roles.bash-example = "job";
+      }
+      && !acceptsArtifacts {
+        externalEffects.bash-example = "Writes twice.";
+        packages.bash-example = {
+          externalEffects = "Writes.";
+          files = [ ];
+        };
+      }
+    );
   testPackageRolesAndEffectsShouldNotChangeBuilds =
     let
       command = packageFor { roles.bash-example = "cli"; };

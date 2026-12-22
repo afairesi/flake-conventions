@@ -11,6 +11,7 @@ import pytest
 
 import flake_layout
 import nix_syntax
+from flake_layout.metadata import flake_metadata
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -232,3 +233,33 @@ def test_layout_check_should_identify_the_file_with_invalid_nix_syntax(
         nix_syntax.NixSyntaxError, match=rf"{re.escape(relative)}:\d+:\d+: parse error"
     ):
         flake_layout.validate_flake_source(root)
+
+
+def test_metadata_should_read_package_records_without_evaluation(
+    tmp_path: Path,
+) -> None:
+    """Recognize literal tables, dotted fields, aliases and empty output lists."""
+    (tmp_path / "flake.nix").write_text("""
+    { outputs = inputs: let local = { role = "cli"; }; in inputs.lib.mkFlake {
+        artifacts.packages = {
+            serve = { role = "server"; externalEffects = "Stores files."; };
+            task = local;
+            dynamic.files = [];
+            data.files = [ "result" ];
+            data.externalEffects = "Writes data.";
+            opaque = throw "do not execute";
+        };
+    }; }
+    """)
+    metadata = flake_metadata(tmp_path)[1]
+    if metadata != {
+        "serve": {"role": "server", "external_effects": "Stores files."},
+        "task": {"role": "cli"},
+        "dynamic": {"role": "artifact", "artifacts": []},
+        "data": {
+            "role": "artifact",
+            "artifacts": ["result"],
+            "external_effects": "Writes data.",
+        },
+    }:
+        raise AssertionError(metadata)

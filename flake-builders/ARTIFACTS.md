@@ -2,7 +2,23 @@
 
 In `mkFlake`, set `artifacts.repository` relative to the user’s home directory. Follow the [role examples](test_fixtures.nix) for commands, jobs and libraries or the [generator examples](test_consumer.nix) for file outputs. Use `server` for a service. Native executables need `meta.mainProgram`.
 
-The [builder tests](test_main.nix) specify valid declarations, output paths and `externalEffects`.
+Declare each package once. Choose a `role` for a command, job, library or service. For generators, name the output files in `files`. Use an empty list for dynamic filenames. Add `externalEffects` to the same entry when needed.
+
+```nix
+artifacts = {
+  repository = "example.invalid/team/project";
+  packages = {
+    example.role = "cli";
+    export.files = [ "summary.csv" ];
+    publish = {
+      externalEffects = "Uploads the selected summary to the configured destination.";
+      role = "job";
+    };
+  };
+};
+```
+
+The [builder tests](test_main.nix) cover both this syntax and older flakes with separate `roles`, output lists and `externalEffects`. Declare a field in one place. Keep values literal so `flake_layout.metadata` can read them without evaluating the flake.
 
 ## External effects
 

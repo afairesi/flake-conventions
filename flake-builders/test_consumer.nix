@@ -17,11 +17,11 @@ let
     artifacts = {
       inherit repository;
       packages = {
-        bash-example = [
+        bash-example.files = [
           "result.txt"
           "directory.txt"
         ];
-        example = [ ];
+        example.files = [ ];
       };
     };
     files = [

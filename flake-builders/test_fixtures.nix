@@ -64,16 +64,16 @@ let
   sampleFlake =
     {
       artifacts ? {
-        repository = "example.invalid/team/project";
-        roles = {
-          bash-example = "job";
-          example = "cli";
-          nix-library = "library";
-          nix-tests = "library";
-          python_native = "library";
-          rust-native = "cli";
-          unavailable = "library";
+        packages = {
+          bash-example.role = "job";
+          example.role = "cli";
+          nix-library.role = "library";
+          nix-tests.role = "library";
+          python_native.role = "library";
+          rust-native.role = "cli";
+          unavailable.role = "library";
         };
+        repository = "example.invalid/team/project";
       },
       files ? null,
       nixpkgs ? { },

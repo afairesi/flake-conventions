@@ -347,7 +347,9 @@ let
     }:
     let
       inherit (repositoryInputs) self;
-      artifactPackages = artifacts.packages or { };
+      artifactPackages = builtins.mapAttrs (_: entry: entry.files) (
+        lib.filterAttrs (_: entry: entry ? files) declarations
+      );
       buildPackage =
         system: pname:
         let
@@ -401,6 +403,27 @@ let
       classified = builtins.attrNames artifactPackages ++ builtins.attrNames roles;
       config = nixpkgs.config or { };
       customNixpkgs = config != { } || overlays != [ ];
+      declarations = builtins.mapAttrs (
+        name: value:
+        let
+          entry = if builtins.isList value then { files = value; } else value;
+        in
+        assert lib.assertMsg (
+          builtins.isAttrs entry
+          &&
+            builtins.removeAttrs entry [
+              "role"
+              "files"
+              "externalEffects"
+            ] == { }
+          && (entry ? role) != (entry ? files)
+          && (!(entry ? files) || builtins.isList entry.files)
+        ) "Declare either role or files, and optionally externalEffects, for ${name}";
+        entry
+      ) (artifacts.packages or { });
+      declaredEffects = builtins.mapAttrs (_: entry: entry.externalEffects) (
+        lib.filterAttrs (_: entry: entry ? externalEffects) declarations
+      );
       discover =
         marker:
         builtins.attrNames (
@@ -423,7 +446,7 @@ let
             }
           )
       );
-      externalEffects = artifacts.externalEffects or { };
+      externalEffects = declaredEffects // (artifacts.externalEffects or { });
       hostsFor =
         system:
         lib.filterAttrs (_: configuration: configuration.pkgs.stdenv.hostPlatform.system == system) (
@@ -472,7 +495,9 @@ let
         inherit (afairesiInputs) nixpkgs;
       }
       // inputs;
-      roles = artifacts.roles or { };
+      roles =
+        (artifacts.roles or { })
+        // builtins.mapAttrs (_: entry: entry.role) (lib.filterAttrs (_: entry: entry ? role) declarations);
       source = self.outPath;
       supported =
         system: lib.filterAttrs (_: lib.meta.availableOn packageSets.${system}.stdenv.hostPlatform);
@@ -669,8 +694,12 @@ let
             "externalEffects"
           ] == { }
         ) "Use only repository, packages, roles and externalEffects in artifacts";
+        assert lib.assertMsg (
+          builtins.intersectAttrs declarations (artifacts.roles or { }) == { }
+          && builtins.intersectAttrs declaredEffects (artifacts.externalEffects or { }) == { }
+        ) "Package roles and external effects must be declared only once";
         assert lib.assertMsg (invalidRoles == { })
-          "Use server, cli, job or library in artifacts.roles. Declare generators in artifacts.packages. Invalid roles for ${builtins.toJSON (builtins.attrNames invalidRoles)}";
+          "Use server, cli, job or library for role. Declare files for generators. Invalid roles for ${builtins.toJSON (builtins.attrNames invalidRoles)}";
         assert lib.assertMsg (invalidEffects == { })
           "artifacts.externalEffects requires a nonempty description for a known package. Invalid entries: ${builtins.toJSON (builtins.attrNames invalidEffects)}";
         assert lib.assertMsg (lib.sort builtins.lessThan classified == packageNames) (

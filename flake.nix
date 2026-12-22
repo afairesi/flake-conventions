@@ -15,18 +15,21 @@
     lib.mkFlake {
       inherit inputs;
       artifacts = {
-        externalEffects = {
-          normalize-nix-bindings = "Rewrites selected Nix files in place.";
-          uncomment = "Can remove comments from source files in place.";
+        packages = {
+          flake-builders.role = "library";
+          flake_layout.role = "library";
+          manuscript.role = "library";
+          nix_syntax.role = "library";
+          normalize-nix-bindings = {
+            externalEffects = "Rewrites selected Nix files in place.";
+            role = "cli";
+          };
+          uncomment = {
+            externalEffects = "Can remove comments from source files in place.";
+            role = "cli";
+          };
         };
         repository = "github.com/afairesi/flake-conventions";
-        roles = {
-          flake-builders = "library";
-          flake_layout = "library";
-          nix_syntax = "library";
-          normalize-nix-bindings = "cli";
-          uncomment = "cli";
-        };
       };
     }
     // {
