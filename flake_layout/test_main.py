@@ -245,6 +245,7 @@ def test_metadata_should_read_package_records_without_evaluation(
             serve = { role = "server"; externalEffects = "Stores files."; };
             task = local;
             dynamic.files = [];
+            report = { files = ["report.pdf"]; recovery = "generate"; };
             data.files = [ "result" ];
             data.externalEffects = "Writes data.";
             opaque = throw "do not execute";
@@ -256,6 +257,11 @@ def test_metadata_should_read_package_records_without_evaluation(
         "serve": {"role": "server", "external_effects": "Stores files."},
         "task": {"role": "cli"},
         "dynamic": {"role": "artifact", "artifacts": []},
+        "report": {
+            "role": "artifact",
+            "artifacts": ["report.pdf"],
+            "recovery": "generate",
+        },
         "data": {
             "role": "artifact",
             "artifacts": ["result"],

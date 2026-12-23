@@ -367,6 +367,7 @@ let
                 inherit (artifacts) repository;
                 files = artifactPackages.${pname};
                 name = pname;
+                recovery = declarations.${pname}.recovery or null;
               }
             else
               package;
@@ -386,6 +387,7 @@ let
             (previous.passthru or { })
             // {
               afairesiExternalEffects = externalEffects.${pname} or null;
+              afairesiRecovery = declarations.${pname}.recovery or null;
               afairesiRole = role;
             }
             // lib.optionalAttrs (package ? artifactCheck) {
@@ -414,11 +416,25 @@ let
             builtins.removeAttrs entry [
               "role"
               "files"
+              "recovery"
               "externalEffects"
             ] == { }
           && (entry ? role) != (entry ? files)
           && (!(entry ? files) || builtins.isList entry.files)
         ) "Declare either role or files, and optionally externalEffects, for ${name}";
+        assert lib.assertMsg (
+          !(entry ? recovery)
+          || (
+            entry ? files
+            && entry.files != [ ]
+            && builtins.elem entry.recovery [
+              "generate"
+              "pull"
+            ]
+            && !(entry ? externalEffects)
+            && !builtins.hasAttr name (artifacts.externalEffects or { })
+          )
+        ) "Recovery for ${name} requires fixed outputs, no external effects and generate or pull";
         entry
       ) (artifacts.packages or { });
       declaredEffects = builtins.mapAttrs (_: entry: entry.externalEffects) (

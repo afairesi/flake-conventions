@@ -1,3 +1,7 @@
+if [[ ${1-} == pull && -v FLAKE_ARTIFACT_DIR ]]; then
+  printf downloaded >"$FLAKE_ARTIFACT_DIR/result.txt"
+  exit 0
+fi
 if (($# == 0)) && [[ -v FLAKE_ARTIFACT_DIR ]]; then
   if [[ ! -v SKIP_RESULT ]]; then
     if [[ -v LINK_RESULT ]]; then

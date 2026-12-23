@@ -37,3 +37,21 @@ Write exports under `FLAKE_ARTIFACT_DIR`. The [launcher](artifact.nix) uses `<ch
 Declare the nonempty files expected after a successful no-argument run. Pure LaTeX generators publish `ms.pdf` automatically. Run trusted generators in a checkout you control. Path checks provide no isolation or guarantee of freshness.
 
 For a self-contained generator, set `passthru.artifactCheck` to a shell snippet that inspects `$directory` and `$package` after a run with a temporary home. For jobs requiring credentials, external data or GPUs, use a reduced test workload. See the [consumer tests](test_consumer.nix) for examples.
+
+## Recovery and cleanup
+
+Leave recovery unset for expensive runs, mutable data, unknown inputs, dynamic filenames and commands with external effects. Never treat a whole `tmp/` directory as disposable. It can contain source data, drafts, credentials and earlier experiments.
+
+Opt in only for fixed, reproducible exports. For example, a paper compiled from pinned sources can declare
+
+```nix
+artifacts.packages.paper = {
+  files = [ "ms.pdf" ];
+  recovery = "generate";
+};
+```
+
+- `generate` repeats the default invocation, such as `nix run .#paper`.
+- `pull` invokes the same package with the argument `pull`. The package must verify a pinned version and checksum and write solely under `FLAKE_ARTIFACT_DIR`. A separate data client can still manage shared inputs independently.
+
+Run `nix run .#paper -- --clean` to recreate the declared outputs in a temporary directory, compare their bytes and remove matching originals. A failed recovery or any mismatch preserves the original set. Unlisted files stay in place. Recovery can use bandwidth and requires enough free space for a second copy. The launcher checks paths and links, but it does not sandbox the package. Run this only for trusted generators while their outputs are idle.

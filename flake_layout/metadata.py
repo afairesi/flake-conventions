@@ -124,6 +124,7 @@ class PackageDeclaration(TypedDict, total=False):
     role: str
     external_effects: str
     artifacts: list[str]
+    recovery: str
 
 
 ROLES = ("server", "cli", "job", "library")
@@ -218,6 +219,8 @@ def flake_metadata(root: Path) -> tuple[str, dict[str, PackageDeclaration]]:
             text = nix_syntax.string_value(document, value)
             if field == "role" and text in ROLES and text is not None:
                 result.setdefault(name, {})["role"] = text
+            elif field == "recovery" and text in ("generate", "pull"):
+                result.setdefault(name, {})["recovery"] = text
             elif field == "externalEffects" and text is not None and is_effect(text):
                 result.setdefault(name, {})["external_effects"] = text
     description = _literal(document, document.root, ("description",))

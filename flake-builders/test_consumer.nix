@@ -17,10 +17,13 @@ let
     artifacts = {
       inherit repository;
       packages = {
-        bash-example.files = [
-          "result.txt"
-          "directory.txt"
-        ];
+        bash-example = {
+          files = [
+            "result.txt"
+            "directory.txt"
+          ];
+          recovery = "generate";
+        };
         example.files = [ ];
       };
     };
@@ -37,6 +40,13 @@ let
     package = consumer.packages.${system}.bash-example.overrideAttrs {
       checkPhase = ''touch "$out/custom-checked"'';
     };
+  };
+  download = import ./artifact.nix {
+    inherit pkgs repository;
+    files = [ "result.txt" ];
+    name = "bash-example";
+    package = consumer.packages.${system}.bash-example;
+    recovery = "pull";
   };
   failedCheck = pkgs.testers.testBuildFailure' {
     drv = overriddenCheck.overrideAttrs (previous: {
@@ -109,6 +119,7 @@ let
       postInstall = ''touch "$out/installed"'';
       src = ./fixtures/example;
     };
+    recovery = "generate";
   };
   layout = consumer.checks.${system}.layout.overrideAttrs {
     src = pkgs.runCommand "consumer-source" { } ''
@@ -182,6 +193,28 @@ pkgs.runCommand "afairesi-consumer-contract"
       test "$(cat "$result")" = 'two words'
       test "$(cat "$directory")" = "$PWD"
 
+      extra="$checkout/bash-example/tmp/keep"
+      printf keep > "$extra"
+      printf edited > "$directory"
+      if ${pkgs.lib.getExe bashArtifact} --clean; then exit 1; fi
+      test "$(cat "$directory")" = edited
+      test "$(cat "$result")" = 'two words'
+      if SKIP_RESULT=1 ${pkgs.lib.getExe bashArtifact} --clean; then exit 1; fi
+      if ${pkgs.lib.getExe customCheckArtifact} --clean; then exit 1; fi
+      test -f "$result"
+      ${pkgs.lib.getExe bashArtifact}
+      ${pkgs.lib.getExe bashArtifact} --clean
+      test ! -e "$result"
+      test ! -e "$directory"
+      test "$(cat "$extra")" = keep
+      rm "$extra"
+      ${pkgs.lib.getExe download} pull
+      test "$(cat "$result")" = downloaded
+      ${pkgs.lib.getExe download} --clean
+      test ! -e "$result"
+      ${pkgs.lib.getExe bashArtifact} --clean
+      ${pkgs.lib.getExe bashArtifact}
+
       outside="$PWD/outside"
       mkdir "$outside"
       printf untouched > "$outside/result.txt"
@@ -193,6 +226,7 @@ pkgs.runCommand "afairesi-consumer-contract"
       }
       rm "$result"
       ln -s "$outside/result.txt" "$result"
+      if ${pkgs.lib.getExe bashArtifact} --clean; then exit 1; fi
       refuse_unsafe
       rm "$result"
       ln "$outside/result.txt" "$result"
@@ -228,6 +262,8 @@ pkgs.runCommand "afairesi-consumer-contract"
       test "$(${pkgs.lib.getExe latexArtifact})" = "$destination"
       head -c 5 "$destination" | grep -F '%PDF-'
       cmp ${latexArtifact}/ms.pdf "$destination"
+      ${pkgs.lib.getExe latexArtifact} --clean
+      test ! -e "$destination"
       test ! -e "$checkout/paper"
     )
     test ! -e ${example.src}/test_main.py

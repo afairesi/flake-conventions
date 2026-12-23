@@ -3,6 +3,7 @@
   name,
   package,
   pkgs,
+  recovery ? null,
   repository,
 }:
 let
@@ -39,11 +40,38 @@ let
         exit 1
       fi
     }
+    original=
     files=(${lib.escapeShellArgs files})
     check_path "$FLAKE_ARTIFACT_DIR"
     for file in "''${files[@]}"; do
       check_file "$FLAKE_ARTIFACT_DIR/$file"
     done
+    if [[ ''${1-} == --clean ]]; then
+      ${
+        if recovery == null then
+          ''
+            echo "This package has no verified recovery method" >&2
+            exit 2
+          ''
+        else
+          ''
+            if (( $# != 1 )); then echo "Usage: ${name} --clean" >&2; exit 2; fi
+            originals=()
+            stamps=()
+            for file in "''${files[@]}"; do
+              if [[ -f "$FLAKE_ARTIFACT_DIR/$file" ]]; then
+                originals+=("$file")
+                stamps+=("$(${pkgs.coreutils}/bin/stat -c '%d:%i:%z' -- "$FLAKE_ARTIFACT_DIR/$file")")
+              fi
+            done
+            if (( ''${#originals[@]} == 0 )); then exit 0; fi
+            original=$FLAKE_ARTIFACT_DIR
+            FLAKE_ARTIFACT_DIR=$(${pkgs.coreutils}/bin/mktemp -d -- "$original/.verify.XXXXXXXX")
+            trap '${pkgs.coreutils}/bin/rm -r -- "$FLAKE_ARTIFACT_DIR"' EXIT
+            set -- ${lib.optionalString (recovery == "pull") "pull"}
+          ''
+      }
+    fi
     (umask 077; ${pkgs.coreutils}/bin/mkdir -p -- "$FLAKE_ARTIFACT_DIR")
     ${
       if isLatex then
@@ -53,17 +81,19 @@ let
             exit 2
           fi
           destination="$FLAKE_ARTIFACT_DIR/ms.pdf"
-          staged=$(${pkgs.coreutils}/bin/mktemp -- "$destination.XXXXXXXX")
-          trap '${pkgs.coreutils}/bin/rm -f -- "$staged"' EXIT
-          ${pkgs.coreutils}/bin/install -m644 -- "$bin/../ms.pdf" "$staged"
-          ${pkgs.coreutils}/bin/mv -fT -- "$staged" "$destination"
-          printf '%s\n' "$destination"
+          (
+            staged=$(${pkgs.coreutils}/bin/mktemp -- "$destination.XXXXXXXX")
+            trap '${pkgs.coreutils}/bin/rm -f -- "$staged"' EXIT
+            ${pkgs.coreutils}/bin/install -m644 -- "$bin/../ms.pdf" "$staged"
+            ${pkgs.coreutils}/bin/mv -fT -- "$staged" "$destination"
+            printf '%s\n' "$destination"
+          )
         ''
       else
         ''
           program="$bin"/${lib.escapeShellArg ".${main}-generator"}
-          if (( $# )); then exec "$program" "$@"; fi
-          "$program"
+          if (( $# )) && [[ -z "$original" ]]; then exec "$program" "$@"; fi
+          "$program" "$@"
         ''
     }
     for file in "''${files[@]}"; do
@@ -74,6 +104,27 @@ let
         exit 1
       fi
     done
+    ${lib.optionalString (recovery != null) ''
+      if [[ -n "$original" ]]; then
+        for file in "''${originals[@]}"; do
+          check_file "$original/$file"
+          if ! ${pkgs.diffutils}/bin/cmp -s -- "$original/$file" "$FLAKE_ARTIFACT_DIR/$file"; then
+            printf 'Keeping all outputs. Could not reproduce %s\n' "$original/$file" >&2
+            exit 1
+          fi
+        done
+        for i in "''${!originals[@]}"; do
+          file=''${originals[i]}
+          check_file "$original/$file"
+          if [[ $(${pkgs.coreutils}/bin/stat -c '%d:%i:%z' -- "$original/$file") != "''${stamps[i]}" ]]; then
+            printf 'File changed during verification: %s\n' "$original/$file" >&2
+            exit 1
+          fi
+          ${pkgs.coreutils}/bin/rm -- "$original/$file"
+          printf 'Removed %s\n' "$original/$file"
+        done
+      fi
+    ''}
   '';
   main = package.meta.mainProgram or name;
   phase = if package.afairesiKind or "" == "bash" then "checkPhase" else "postFixup";
@@ -94,6 +145,8 @@ assert lib.assertMsg (
   && validPath repository
   && builtins.isList files
   && lib.all validPath files
+  && builtins.length files == builtins.length (lib.unique files)
+  && !(isLatex && recovery == "pull")
 ) "Artifact package and executable names must be safe components and paths must be relative";
 package.overrideAttrs (previous: {
   ${phase} =

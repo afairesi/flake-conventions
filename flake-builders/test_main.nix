@@ -120,6 +120,37 @@ in
         "path/."
       ]
     );
+  testArtifactRecoveryShouldRequireExplicitFixedOutputsWithoutExternalEffects =
+    let
+      accepts =
+        fields:
+        acceptsArtifacts {
+          packages.bash-example = {
+            files = [ "result.txt" ];
+            recovery = "generate";
+          }
+          // fields;
+        };
+    in
+    check true (
+      accepts { }
+      && accepts { recovery = "pull"; }
+      && !accepts { files = [ ]; }
+      && !accepts { recovery = "unknown"; }
+      && !accepts { externalEffects = "Publishes results."; }
+      && !accepts {
+        files = [
+          "duplicate"
+          "duplicate"
+        ];
+      }
+      && !acceptsArtifacts {
+        packages.bash-example = {
+          recovery = "generate";
+          role = "cli";
+        };
+      }
+    );
   testArtifactRepositoryShouldRejectAnAbsolutePath = check false (acceptsArtifacts {
     packages.bash-example = [ ];
     repository = "/absolute";
