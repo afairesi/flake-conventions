@@ -2,9 +2,9 @@
 let
   inherit (pkgs.stdenv) hostPlatform;
   hashes = {
-    aarch64-darwin = "sha256-0JiBPi1zY50Ui8G/r08Z+vlGLSNEICJQw3ctFEClREY=";
-    aarch64-linux = "sha256-usbKkukS81JvYiqvEJRySWgU9TZYOHCyTJuzrRVkqIY=";
-    x86_64-linux = "sha256-A2LWDA2bqju2hUe+r6ksQ11q/uN+bYpXP/xXgk5ORAc=";
+    aarch64-darwin = "sha256-N0Li0PLIVT1AM/NA3CuO+qWf2FvD3fdITvz5peetZNo=";
+    aarch64-linux = "sha256-5pU6+Iig4oUyD/yPQHZcYiCOIOXaIx1WUI0nyEQI/h4=";
+    x86_64-linux = "sha256-e5jf6OrKhasr7xZX/93L5VJVg4JrCHyw94/pARxYzFI=";
   };
 in
 pkgs.stdenv.mkDerivation rec {
@@ -28,5 +28,5 @@ pkgs.stdenv.mkDerivation rec {
     url = "https://github.com/polylint/${pname}/releases/download/v${version}/${pname}-${hostPlatform.rust.rustcTarget}.tar.gz";
   };
   strictDeps = true;
-  version = "3.12.3";
+  version = "3.13.0";
 }
