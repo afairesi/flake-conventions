@@ -1,7 +1,6 @@
-{ inputs, pkgs, ... }:
-inputs.flake-conventions.lib.mkPythonPackage {
-  inherit pkgs;
-  executable = true;
+{ pkgs, pythonPackages, ... }:
+{
+  builder = "python";
   meta.description = "Afairesi consumer contract example";
   passthru.consumerConfig = {
     inherit (pkgs) afairesiContract;
@@ -13,5 +12,8 @@ inputs.flake-conventions.lib.mkPythonPackage {
     fi
     export AFAIRESI_CONSUMER_HOOK=loaded
   '';
-  src = ./.;
+  testInputs = [
+    pkgs.hello
+    pythonPackages.colorama
+  ];
 }

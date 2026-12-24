@@ -4,6 +4,14 @@
   system,
 }:
 let
+  compact =
+    (import ./samples/flake.nix).outputs {
+      flake-conventions = inputs.self;
+      self = compact;
+    }
+    // {
+      outPath = ./samples;
+    };
   consumer = sampleFlake {
     nixpkgs = {
       config = {
@@ -17,7 +25,7 @@ let
       "x86_64-linux"
     ];
   };
-  htmlPackage = inputs.self.lib.mkHtmlPackage {
+  htmlPackage = (import ./builders.nix).html {
     inherit pkgs;
     meta.description = "Source listing";
     postInstall = ''
@@ -35,11 +43,9 @@ let
     };
   };
   overriddenPackage = consumer.packages.${system}.example.overridePythonAttrs (attributes: {
-    checkInputs = [ pkgs.python3Packages.colorama ];
     meta = (builtins.removeAttrs attributes.meta [ "description" ]) // {
       mainProgram = "renamed";
     };
-    nativeCheckInputs = [ pkgs.hello ];
     passthru = attributes.passthru // {
       tests.unavailable = pkgs.runCommand "excluded-check" {
         meta.badPlatforms = [ system ];
@@ -47,7 +53,7 @@ let
     };
     postInstall = ''mv "$out/bin/example" "$out/bin/renamed"'';
   });
-  pythonLibrary = inputs.self.lib.mkPythonPackage {
+  pythonLibrary = (import ./builders.nix).python {
     inherit pkgs;
     executable = false;
     postInstall = ''
@@ -106,6 +112,7 @@ let
 in
 {
   inherit
+    compact
     consumer
     htmlPackage
     overridden

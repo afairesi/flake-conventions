@@ -11,7 +11,7 @@ import pytest
 
 import flake_layout
 import nix_syntax
-from flake_layout.metadata import flake_metadata
+from flake_layout.metadata import flake_metadata, python_wheels
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -89,10 +89,7 @@ def root(tmp_path: Path) -> Path:
     (tmp_path / "flake.lock").touch()
     package = tmp_path / "example"
     package.mkdir()
-    (package / "default.nix").write_text(
-        "{ inputs, pkgs, ... }: inputs.self.lib.mkPythonPackage "
-        "{ inherit pkgs; src = ./.; executable = true; }"
-    )
+    (package / "default.nix").write_text('{ builder = "python"; }')
     (package / "main.py").write_text("def main(): pass\n")
     flake_layout.git(tmp_path, "add", ".")
     return tmp_path
@@ -108,6 +105,7 @@ def test_layout_check_should_skip_nested_assets_without_running_package_code(
     assets.mkdir()
     (assets / "default.nix").write_text("invalid nested declaration")
     (assets / "nested.rs").touch()
+    (assets / "test_nested.py").write_text("invalid nested source")
     flake_layout.git(root, "add", "--", "example")
     local = root / "experiments"
     local.mkdir()
@@ -146,6 +144,9 @@ def test_layout_check_should_skip_nested_assets_without_running_package_code(
         ("main.py", "def main(", "could not parse Python source"),
         ("main.py", "def test_misplaced(): pass", "move test definitions"),
         ("test_main.py", "def test_broken(", "could not parse Python source"),
+        ("test_io.py", "def test_broken(", "could not parse Python source"),
+        ("io_test.py", "def test_broken(", "could not parse Python source"),
+        ("conftest.py", "def broken(", "could not parse Python source"),
     ],
 )
 def test_layout_check_should_identify_invalid_python_files(
@@ -161,7 +162,9 @@ def test_layout_check_should_identify_invalid_python_files(
         flake_layout.validate_flake_source(root)
 
 
-@pytest.mark.parametrize("filename", ["main.py", "test_main.py"])
+@pytest.mark.parametrize(
+    "filename", ["main.py", "test_main.py", "io_test.py", "conftest.py"]
+)
 def test_layout_check_should_reject_symlinks_before_parsing_their_targets(
     root: Path, filename: str
 ) -> None:
@@ -207,6 +210,17 @@ def test_layout_check_should_parse_an_untracked_suite_only_after_export(
         flake_layout.validate_flake_source(root)
 
 
+@pytest.mark.parametrize("name", ["123", "class", "café"])
+def test_layout_should_reject_names_the_python_builder_cannot_install(
+    root: Path, name: str
+) -> None:
+    """Apply the same module name restrictions before building the package."""
+    shutil.copytree(root / "example", root / name)
+    flake_layout.git(root, "add", name)
+    with pytest.raises(ValueError, match="non-keyword ASCII identifier"):
+        flake_layout.validate_flake_source(root)
+
+
 def test_layout_check_should_reject_conflicting_python_module_names(root: Path) -> None:
     """Package names with dashes and underscores can install the same module."""
     for name in ("my-package", "my_package"):
@@ -241,10 +255,8 @@ def test_metadata_should_read_package_records_without_evaluation(
     """Recognize literal tables, dotted fields, aliases and empty output lists."""
     (tmp_path / "flake.nix").write_text("""
     { outputs = inputs: let local = { role = "cli"; }; in inputs.lib.mkFlake {
-        artifacts.roles.legacy = "job";
-        artifacts.externalEffects = { legacy = "Updates data."; };
         artifacts.packages = {
-            archive = [ "archive.zip" ];
+            archive.files = [ "archive.zip" ];
             serve = { role = "server"; externalEffects = "Stores files."; };
             task = local;
             dynamic.files = [];
@@ -257,7 +269,6 @@ def test_metadata_should_read_package_records_without_evaluation(
     """)
     metadata = flake_metadata(tmp_path)[1]
     if metadata != {
-        "legacy": {"role": "job", "external_effects": "Updates data."},
         "archive": {"role": "artifact", "artifacts": ["archive.zip"]},
         "serve": {"role": "server", "external_effects": "Stores files."},
         "task": {"role": "cli"},
@@ -274,3 +285,78 @@ def test_metadata_should_read_package_records_without_evaluation(
         },
     }:
         raise AssertionError(metadata)
+
+
+@pytest.mark.parametrize("suite", ["orphan/test_main.py", "example/test_main.bats"])
+def test_layout_should_reject_undiscovered_suites(root: Path, suite: str) -> None:
+    """A misplaced conventional suite should fail the layout check."""
+    path = root / suite
+    path.parent.mkdir(exist_ok=True)
+    path.touch()
+    flake_layout.git(root, "add", suite)
+    with pytest.raises(ValueError, match=rf"{re.escape(suite)}: test suite"):
+        flake_layout.validate_flake_source(root)
+
+
+def test_discovery_should_infer_builders_only_for_enrolled_packages(root: Path) -> None:
+    """A record needs one marker or an explicit builder, with roles from the flake."""
+    spec = root / "example/default.nix"
+    spec.write_text('{ description = "Example"; }')
+    packages, _ = flake_layout.detect_packages(root, flake_layout.source_paths(root))
+    if packages[0].kind != "generic":
+        raise AssertionError(packages)
+    (root / "flake.nix").write_text("""
+      { outputs = inputs: inputs.lib.mkFlake {
+          artifacts.packages.example.role = "library";
+      }; }
+    """)
+    (root / "example/main.py").write_text("def main(x): pass")
+    flake_layout.validate_flake_source(root)
+    (root / "example/ms.tex").touch()
+    flake_layout.git(root, "add", "example")
+    with pytest.raises(ValueError, match="set builder explicitly"):
+        flake_layout.validate_flake_source(root)
+    spec.write_text('{ ... }: { builder = "python"; description = "Example"; }')
+    packages, _ = flake_layout.detect_packages(root, flake_layout.source_paths(root))
+    if packages[0].kind != "python":
+        raise AssertionError(packages)
+    flake_layout.validate_flake_source(root)
+
+
+def test_executable_should_require_main_but_allow_an_import(root: Path) -> None:
+    """Catch missing entry points without importing consumer code."""
+    (root / "flake.nix").write_text("""
+      { outputs = inputs: inputs.lib.mkFlake {
+          artifacts.packages.example.role = "cli";
+      }; }
+    """)
+    main = root / "example/main.py"
+    main.write_text("answer = 42\n")
+    with pytest.raises(ValueError, match="must define or import main"):
+        flake_layout.validate_flake_source(root)
+    main.write_text("from example.commands import run as main\n")
+    flake_layout.validate_flake_source(root)
+
+
+def test_wheel_inventory_should_preserve_the_original_bindings() -> None:
+    """Return both top-level and nested pins without evaluating dependencies."""
+    document = nix_syntax.parse("""
+      { inputs, ... }: let
+        nested = inputs.lib.mkPythonWheel {
+          pname = "helper"; version = "1"; hash = "first"; wheel.abi = "none";
+        };
+      in {
+        builder = "wheel"; version = "2"; hash = "second";
+        wheel = { platform = "any"; python = "py3"; };
+        dependencies = [ nested (throw "never") ];
+      }
+    """)
+    records = [
+        {key: nix_syntax.string_value(document, node) for key, node in fields.items()}
+        for _, fields in python_wheels(document)
+    ]
+    if records != [
+        {"version": "2", "hash": "second", "platform": "any", "python": "py3"},
+        {"pname": "helper", "version": "1", "hash": "first", "abi": "none"},
+    ]:
+        raise AssertionError(records)

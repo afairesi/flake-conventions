@@ -14,7 +14,7 @@ pkgs.stdenvNoCC.mkDerivation {
   dontBuild = true;
   installPhase = ''
     runHook preInstall
-    install -Dm644 -t "$out" main.nix artifact.nix
+    install -Dm644 -t "$out" *.nix layout.json
     runHook postInstall
   '';
   meta = {
@@ -39,8 +39,14 @@ pkgs.stdenvNoCC.mkDerivation {
   };
   src = pkgs.lib.fileset.toSource {
     fileset = pkgs.lib.fileset.unions [
+      ./layout.json
+      ./layout.nix
       ./main.nix
+      ./builders.nix
       ./artifact.nix
+      ./package.nix
+      ./checks.nix
+      ./check-sources.nix
     ];
     root = ./.;
   };

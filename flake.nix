@@ -17,6 +17,7 @@
       artifacts = {
         packages = {
           flake-builders.role = "library";
+          flake_artifacts.role = "library";
           flake_layout.role = "library";
           manuscript.role = "library";
           nix_syntax.role = "library";

@@ -154,6 +154,7 @@ let
         };
       };
     };
+  layout = import ./layout.nix afairesiInputs.nixpkgs.lib;
   layoutCheck =
     { pkgs, src }:
     let
@@ -161,28 +162,37 @@ let
         afairesiInputs.self.packages.${pkgs.stdenv.hostPlatform.system}.flake_layout
       ]);
     in
-    pkgs.runCommand "afairesi-layout-check" { inherit src; } ''
-      ${python}/bin/python - "$src" <<'PY'
-      import sys
-      from pathlib import Path
-      from flake_layout import validate_flake_source
+    pkgs.runCommand "afairesi-layout-check"
+      {
+        src =
+          (import ./check-sources.nix {
+            inherit (pkgs) lib;
+            inherit src;
+          }).layout;
+      }
+      ''
+        ${python}/bin/python - "$src" <<'PY'
+        import sys
+        from pathlib import Path
+        from flake_layout import validate_flake_source
 
-      try:
-          validate_flake_source(Path(sys.argv[1]).resolve())
-      except (OSError, SyntaxError, ValueError) as error:
-          sys.exit(f"error: {error}")
-      PY
-      touch "$out"
-    '';
+        try:
+            validate_flake_source(Path(sys.argv[1]).resolve())
+        except (OSError, SyntaxError, ValueError) as error:
+            sys.exit(f"error: {error}")
+        PY
+        touch "$out"
+      '';
   lint =
     {
       pkgs,
+      pythonPackageNames ?
+        (packageNamesByKind self.packages.${pkgs.stdenv.hostPlatform.system}).python or [ ],
       self,
       withTy ? true,
     }:
     let
       inherit (pkgs.stdenv.hostPlatform) system;
-      pythonPackageNames = (packageNamesByKind self system).python or [ ];
       tflintConfig = pkgs.writeText "tflint.hcl" ''
         plugin "terraform" {
           enabled = true
@@ -257,7 +267,9 @@ let
               "--no-fix"
               "--extend-select=ALL"
               "--extend-ignore=W191,D203,D206,D300,Q000,Q001,Q002,Q003,Q004,COM812,COM819"
-              "--per-file-ignores=test_main.py:INP001"
+              "--per-file-ignores=${
+                pkgs.lib.concatMapStringsSep "," (pattern: "${pattern}:INP001") layout.pythonTestPatterns
+              }"
             ];
           };
           statix = {
@@ -311,29 +323,16 @@ let
                   ${environment.tyCommand}
                 '';
               };
-              includes = [ "${name}/*.py" ];
+              includes = [
+                "${name}/*.py"
+                "${name}/*.pyi"
+              ];
             };
           }
         );
       };
       readOnly = true;
     };
-  mkBashPackage =
-    arguments@{ pkgs, src, ... }:
-    pkgs.writeShellApplication (
-      builtins.removeAttrs arguments [
-        "pkgs"
-        "src"
-      ]
-      // {
-        name = baseNameOf src;
-        passthru = (arguments.passthru or { }) // {
-          afairesiKind = "bash";
-          runtimeInputs = arguments.runtimeInputs or [ ];
-        };
-        text = builtins.readFile (src + "/main.sh");
-      }
-    );
   mkFlake =
     {
       artifacts ? { },
@@ -347,106 +346,163 @@ let
     }:
     let
       inherit (repositoryInputs) self;
-      artifactPackages = builtins.mapAttrs (_: entry: entry.files) (
-        lib.filterAttrs (_: entry: entry ? files) declarations
-      );
       buildPackage =
-        system: pname:
+        system: pname: entry:
         let
-          isArtifact = builtins.hasAttr pname artifactPackages;
+          artifactPath = "${artifacts.repository}/${pname}/tmp";
+          canRun = !(entry ? externalEffects) && (package.runtimeHook or "") == "";
+          check = package.artifactCheck or (canRun && (kind == "latex" || recovery == "generate"));
+          definition = import (directory + "/default.nix");
+          directory = /. + builtins.unsafeDiscardStringContext (toString source) + "/${pname}";
+          isArtifact = entry ? files;
           kind = package.afairesiKind or "generic";
-          package = lib.callPackageWith {
-            inherit system pname pkgs;
-            inputs = repositoryInputs;
-          } (source + "/${pname}/default.nix") { };
+          package =
+            if lib.isDerivation record then
+              record
+            else
+              import ./package.nix {
+                inherit (scope system pname) conventions;
+                inherit
+                  artifactPath
+                  directory
+                  pkgs
+                  pname
+                  record
+                  role
+                  ;
+              };
           pkgs = packageSets.${system};
+          record =
+            if lib.isFunction definition then
+              definition (builtins.intersectAttrs (lib.functionArgs definition) (scope system pname))
+            else
+              definition;
+          recovery = entry.recovery or null;
           result =
             if isArtifact then
               import ./artifact.nix {
                 inherit package pkgs;
                 inherit (artifacts) repository;
-                files = artifactPackages.${pname};
+                inherit recovery;
+                inherit (entry) files;
                 name = pname;
-                recovery = declarations.${pname}.recovery or null;
               }
             else
               package;
-          role = if isArtifact then "artifact" else roles.${pname};
+          role = entry.role or "artifact";
           runnable = kind == "latex" || package ? meta.mainProgram;
+          verify = isArtifact && check != false && !(package ? passthru.tests.artifact);
         in
         assert lib.assertMsg (
           runnable == (role != "library")
           && (kind != "html" || role == "server")
           && (kind != "latex" || isArtifact)
         ) "Package ${pname} cannot have role ${role} with its ${kind} builder and executable setting";
-        assert lib.assertMsg (
-          !(package ? artifactCheck) || (isArtifact && !(package ? passthru.tests.artifact))
-        ) "Only artifact generators without an existing artifact test can set passthru.artifactCheck";
+        assert lib.assertMsg
+          (
+            !(package ? artifactCheck)
+            || (
+              isArtifact
+              && !(package ? passthru.tests.artifact)
+              && (check == false || (canRun && (check == true || builtins.isString check)))
+            )
+          )
+          "${pname}: artifactCheck needs a generator without external effects, runtime hooks or another artifact test";
         result.overrideAttrs (previous: {
           passthru =
             (previous.passthru or { })
             // {
-              afairesiExternalEffects = externalEffects.${pname} or null;
-              afairesiRecovery = declarations.${pname}.recovery or null;
+              afairesiExternalEffects = entry.externalEffects or null;
+              afairesiRecovery = recovery;
               afairesiRole = role;
             }
-            // lib.optionalAttrs (package ? artifactCheck) {
+            // lib.optionalAttrs isArtifact {
+              afairesiArtifactPath = artifactPath;
+            }
+            // lib.optionalAttrs verify {
               tests = (previous.passthru.tests or { }) // {
-                artifact = pkgs.runCommand "${pname}-artifact" { package = result; } ''
-                  export HOME="$TMPDIR"
-                  directory="$HOME"/${lib.escapeShellArg "${artifacts.repository}/${pname}/tmp"}
-                  ${lib.getExe result}
-                  ${package.artifactCheck}
-                  touch "$out"
-                '';
+                artifact =
+                  (import ./checks.nix {
+                    inherit pkgs;
+                    name = pname;
+                    package = result;
+                  }).artifact
+                    {
+                      inherit artifactPath check recovery;
+                      inherit (entry) files;
+                    };
               };
             };
         });
-      classified = builtins.attrNames artifactPackages ++ builtins.attrNames roles;
       config = nixpkgs.config or { };
       customNixpkgs = config != { } || overlays != [ ];
-      declarations = builtins.mapAttrs (
-        name: value:
+      declarations =
         let
-          entry = if builtins.isList value then { files = value; } else value;
+          entries = artifacts.packages or { };
+          names = builtins.attrNames entries;
+          validate =
+            name: entry:
+            assert lib.assertMsg (
+              builtins.isAttrs entry
+              &&
+                builtins.removeAttrs entry [
+                  "role"
+                  "files"
+                  "recovery"
+                  "externalEffects"
+                ] == { }
+              && (entry ? role) != (entry ? files)
+            ) "${name}: declare either role or files in artifacts.packages";
+            assert lib.assertMsg (
+              if entry ? role then
+                builtins.elem entry.role [
+                  "server"
+                  "cli"
+                  "job"
+                  "library"
+                ]
+              else
+                builtins.isList entry.files
+            ) "${name}: use server, cli, job or library for role, or a list of files for generators";
+            assert lib.assertMsg (
+              !(entry ? externalEffects)
+              || (
+                builtins.isString entry.externalEffects
+                && builtins.match ".*[^[:space:]].*" entry.externalEffects != null
+                && builtins.match "[^[:cntrl:]]*" entry.externalEffects != null
+              )
+            ) "${name}: externalEffects requires a nonempty single-line description";
+            assert lib.assertMsg (
+              !(entry ? recovery)
+              || (
+                entry ? files
+                && entry.files != [ ]
+                && builtins.elem entry.recovery [
+                  "generate"
+                  "pull"
+                ]
+                && !(entry ? externalEffects)
+              )
+            ) "Recovery for ${name} requires fixed outputs, no external effects and generate or pull";
+            entry;
         in
         assert lib.assertMsg (
-          builtins.isAttrs entry
-          &&
-            builtins.removeAttrs entry [
-              "role"
-              "files"
-              "recovery"
-              "externalEffects"
-            ] == { }
-          && (entry ? role) != (entry ? files)
-          && (!(entry ? files) || builtins.isList entry.files)
-        ) "Declare either role or files, and optionally externalEffects, for ${name}";
-        assert lib.assertMsg (
-          !(entry ? recovery)
-          || (
-            entry ? files
-            && entry.files != [ ]
-            && builtins.elem entry.recovery [
-              "generate"
-              "pull"
-            ]
-            && !(entry ? externalEffects)
-            && !builtins.hasAttr name (artifacts.externalEffects or { })
-          )
-        ) "Recovery for ${name} requires fixed outputs, no external effects and generate or pull";
-        entry
-      ) (artifacts.packages or { });
-      declaredEffects = builtins.mapAttrs (_: entry: entry.externalEffects) (
-        lib.filterAttrs (_: entry: entry ? externalEffects) declarations
-      );
+          builtins.removeAttrs artifacts [
+            "repository"
+            "packages"
+          ] == { }
+        ) "Use only repository and packages in artifacts";
+        assert lib.assertMsg (names == packageNames) (
+          "Classify each package in artifacts.packages. "
+          + "Missing: ${builtins.toJSON (builtins.attrNames (builtins.removeAttrs packageDirectories names))}; "
+          + "unknown: ${builtins.toJSON (builtins.attrNames (builtins.removeAttrs entries packageNames))}."
+        );
+        builtins.mapAttrs validate entries;
       discover =
         marker:
-        builtins.attrNames (
-          lib.filterAttrs (
-            name: type: type == "directory" && builtins.pathExists (source + "/${name}/${marker}")
-          ) (builtins.readDir source)
-        );
+        lib.filterAttrs (
+          name: type: type == "directory" && builtins.pathExists (source + "/${name}/${marker}")
+        ) (builtins.readDir source);
       environments = lib.genAttrs systems (
         system:
         lib.genAttrs
@@ -462,41 +518,29 @@ let
             }
           )
       );
-      externalEffects = declaredEffects // (artifacts.externalEffects or { });
       hostsFor =
         system:
         lib.filterAttrs (_: configuration: configuration.pkgs.stdenv.hostPlatform.system == system) (
           self.nixosConfigurations or { }
         );
-      invalidEffects = lib.filterAttrs (
-        name: effect:
-        !(builtins.elem name packageNames)
-        || !builtins.isString effect
-        || builtins.match ".*[^[:space:]].*" effect == null
-        || builtins.match "[^[:cntrl:]]*" effect == null
-      ) externalEffects;
-      invalidRoles = lib.filterAttrs (
-        _: role:
-        !(builtins.elem role [
-          "server"
-          "cli"
-          "job"
-          "library"
-        ])
-      ) roles;
       lib = repositoryInputs.nixpkgs.lib;
       mergeChecks =
         groups:
-        builtins.foldl' (
-          result: group:
-          assert lib.assertMsg (
-            builtins.intersectAttrs result group == { }
-          ) "Afairesi generated check names collide";
-          result // group
-        ) { } groups;
-      namesByKind = lib.genAttrs systems (packageNamesByKind self);
+        let
+          duplicates = lib.filterAttrs (_: values: builtins.length values > 1) (
+            builtins.groupBy (entry: entry.name) entries
+          );
+          entries = builtins.concatMap (lib.mapAttrsToList lib.nameValuePair) groups;
+          merged = builtins.listToAttrs entries;
+        in
+        assert lib.assertMsg (
+          builtins.length entries == builtins.length (builtins.attrNames merged)
+        ) "Generated check names collide: ${builtins.toJSON (builtins.attrNames duplicates)}";
+        merged;
+      namesByKind = builtins.mapAttrs (_: packageNamesByKind) registered;
       overlays = nixpkgs.overlays or [ ];
-      packageNames = discover "default.nix";
+      packageDirectories = discover "default.nix";
+      packageNames = builtins.attrNames packageDirectories;
       packageSets = lib.genAttrs systems (
         system:
         if customNixpkgs then
@@ -507,19 +551,30 @@ let
         else
           repositoryInputs.nixpkgs.legacyPackages.${system}
       );
+      pythonTests = lib.genAttrs packageNames (
+        name: layout.pythonTests (builtins.readDir (source + "/${name}"))
+      );
+      registered = lib.genAttrs systems (
+        system: builtins.intersectAttrs declarations self.packages.${system}
+      );
       repositoryInputs = {
         inherit (afairesiInputs) nixpkgs;
       }
       // inputs;
-      roles =
-        (artifacts.roles or { })
-        // builtins.mapAttrs (_: entry: entry.role) (lib.filterAttrs (_: entry: entry ? role) declarations);
+      scope = system: pname: {
+        inherit system pname;
+        conventions = afairesiInputs.self.packages.${system};
+        inputs = repositoryInputs;
+        packages = self.packages.${system};
+        pkgs = packageSets.${system};
+        pythonPackages = packageSets.${system}.python3.pkgs;
+      };
       source = self.outPath;
       supported =
         system: lib.filterAttrs (_: lib.meta.availableOn packageSets.${system}.stdenv.hostPlatform);
       testedNames =
-        system: kind: filename:
-        builtins.filter (name: builtins.pathExists (source + "/${name}/${filename}")) (
+        system: kind:
+        builtins.filter (name: builtins.pathExists (source + "/${name}/${layout.tests.${kind}}")) (
           namesByKind.${system}.${kind} or [ ]
         );
     in
@@ -553,68 +608,63 @@ let
       checks = lib.genAttrs systems (
         system:
         let
-          packages = self.packages.${system};
+          packages = registered.${system};
           pkgs = packageSets.${system};
           testEnvironments = environments.${system};
         in
         mergeChecks (
           [
-            (lib.genAttrs (testedNames system "bash" "test_main.bats") (
+            (lib.genAttrs (testedNames system "bash") (
               name:
-              let
-                src = builtins.path {
-                  inherit name;
-                  path = source + "/${name}";
-                };
-              in
-              pkgs.runCommand name testEnvironments.${name}.environment ''
-                cp -R ${src} source
-                chmod -R u+w source
-                cd source
-                bats test_main.bats
-                touch "$out"
-              ''
-            ))
-            (lib.genAttrs (testedNames system "generic" "test_main.nix") (
-              pname:
-              let
-                suite = import (source + "/${pname}/test_main.nix");
-                tests =
-                  if lib.isFunction suite then
-                    lib.callPackageWith {
-                      inherit
-                        lib
-                        pkgs
-                        system
-                        pname
-                        ;
-                      inputs = repositoryInputs;
-                      packageDrv = packages.${pname};
-                    } suite { }
-                  else
-                    suite;
-              in
-              assert lib.assertMsg (
-                builtins.isAttrs tests && !lib.isDerivation tests
-              ) "${pname}/test_main.nix must return a set of named test cases";
-              pkgs.runCommand pname
-                { failures = builtins.toJSON (map (failure: failure.name) (lib.debug.runTests tests)); }
+              pkgs.runCommand name
+                (
+                  testEnvironments.${name}.environment
+                  // {
+                    src = packages.${name}.afairesiTestSrc;
+                  }
+                )
                 ''
-                  if [[ "$failures" != '[]' ]]; then
-                    echo "Failed Nix tests: $failures" >&2
+                  cp -R "$src" source
+                  chmod -R u+w source
+                  cd source
+                  count=$(bats --count ${layout.tests.bash})
+                  if [[ "$count" == 0 ]]; then
+                    echo "No Bats tests found in ${name}/${layout.tests.bash}" >&2
                     exit 1
                   fi
+                  bats ${layout.tests.bash}
                   touch "$out"
                 ''
             ))
-            (lib.genAttrs (testedNames system "python" "test_main.py") (
+            (lib.genAttrs (testedNames system "generic") (
               name:
-              pythonCheck {
-                inherit name pkgs;
-                packageDrv = packages.${name};
-                testEnvironment = testEnvironments.${name};
-              }
+              let
+                args = (scope system name) // {
+                  inherit lib;
+                  packageDrv = package;
+                };
+                package = packages.${name};
+                suite = import (source + "/${name}/${layout.tests.generic}");
+              in
+              (import ./checks.nix { inherit name package pkgs; }).nix (
+                if lib.isFunction suite then
+                  suite (builtins.intersectAttrs (lib.functionArgs suite) args)
+                else
+                  suite
+              )
             ))
+            (lib.genAttrs
+              (builtins.filter (name: pythonTests.${name} != [ ]) (namesByKind.${system}.python or [ ]))
+              (
+                name:
+                pythonCheck {
+                  inherit name pkgs;
+                  packageDrv = packages.${name};
+                  testEnvironment = testEnvironments.${name};
+                  tests = pythonTests.${name};
+                }
+              )
+            )
             (lib.genAttrs' (namesByKind.${system}.python or [ ]) (
               name:
               let
@@ -639,6 +689,7 @@ let
               lint =
                 (lint {
                   inherit pkgs self;
+                  pythonPackageNames = namesByKind.${system}.python or [ ];
                   withTy = false;
                 }).passthru.tests.check;
             }
@@ -649,15 +700,15 @@ let
             };
             "nixos-${host}" = configuration.config.system.build.toplevel;
           }) (hostsFor system)
-          ++ lib.mapAttrsToList (
-            name: package:
-            {
-              "pkgs-${name}" = package;
-            }
-            // lib.mapAttrs' (testName: test: lib.nameValuePair "pkgs-${name}-${testName}" test) (
-              supported system (package.passthru.tests or { })
-            )
-          ) (builtins.intersectAttrs (lib.genAttrs packageNames (_: null)) packages)
+          ++ lib.concatLists (
+            lib.mapAttrsToList (name: package: [
+              { "pkgs-${name}" = package; }
+              (import ./checks.nix { inherit name pkgs package; }).smoke
+              (lib.mapAttrs' (testName: test: lib.nameValuePair "pkgs-${name}-${testName}" test) (
+                supported system (package.passthru.tests or { })
+              ))
+            ]) packages
+          )
         )
       );
       devShells = lib.genAttrs systems (
@@ -674,7 +725,7 @@ let
           pkgs = packageSets.${system};
         }
       );
-      nixosConfigurations = lib.genAttrs (discover "configuration.nix") (
+      nixosConfigurations = lib.genAttrs (builtins.attrNames (discover "configuration.nix")) (
         hostName:
         repositoryInputs.nixpkgs.lib.nixosSystem {
           modules = [
@@ -700,34 +751,11 @@ let
               lib.filterAttrs (_: package: (package.afairesiKind or "generic") == "python") packages
             )
           );
-          packages = supported system (lib.genAttrs packageNames (buildPackage system));
+          packages = supported system (builtins.mapAttrs (buildPackage system) declarations);
         in
         assert lib.assertMsg (
-          builtins.removeAttrs artifacts [
-            "repository"
-            "packages"
-            "roles"
-            "externalEffects"
-          ] == { }
-        ) "Use only repository, packages, roles and externalEffects in artifacts";
-        assert lib.assertMsg (
-          builtins.intersectAttrs declarations (artifacts.roles or { }) == { }
-          && builtins.intersectAttrs declaredEffects (artifacts.externalEffects or { }) == { }
-        ) "Package roles and external effects must be declared only once";
-        assert lib.assertMsg (invalidRoles == { })
-          "Use server, cli, job or library for role. Declare files for generators. Invalid roles for ${builtins.toJSON (builtins.attrNames invalidRoles)}";
-        assert lib.assertMsg (invalidEffects == { })
-          "artifacts.externalEffects requires a nonempty description for a known package. Invalid entries: ${builtins.toJSON (builtins.attrNames invalidEffects)}";
-        assert lib.assertMsg (lib.sort builtins.lessThan classified == packageNames) (
-          "Classify each package once in artifacts.packages or artifacts.roles. "
-          + "Missing: ${builtins.toJSON (lib.subtractLists classified packageNames)}; "
-          + "unknown: ${builtins.toJSON (lib.subtractLists packageNames classified)}; "
-          + "duplicates: ${
-            builtins.toJSON (lib.filter (n: lib.count (v: v == n) classified > 1) (lib.unique classified))
-          }."
-        );
-        assert lib.assertMsg (
-          builtins.length (lib.unique moduleNames) == builtins.length moduleNames
+          builtins.length (builtins.attrNames (builtins.groupBy lib.id moduleNames))
+          == builtins.length moduleNames
         ) "Afairesi Python packages have colliding installed module names";
         packages
       );
@@ -797,95 +825,6 @@ let
         machine.shutdown()
       '';
     };
-  mkHtmlPackage =
-    arguments@{ pkgs, src, ... }:
-    let
-      pname = baseNameOf src;
-      site =
-        pkgs.runCommand "${pname}-site"
-          {
-            postInstall = arguments.postInstall or "";
-          }
-          ''
-            mkdir -p "$out"
-            for asset in ${pkgs.lib.escapeShellArgs (builtins.attrNames (builtins.readDir src))}; do
-              case "$asset" in
-                default.nix|test_main.*|.gitignore|.git) continue ;;
-              esac
-              cp -R "${src}/$asset" "$out/$asset"
-            done
-            chmod -R u+w "$out"
-            runHook postInstall
-          '';
-    in
-    pkgs.writeShellApplication (
-      {
-        runtimeInputs = [
-          pkgs.http-server
-        ]
-        ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.xdg-utils ];
-      }
-      // builtins.removeAttrs arguments [
-        "pkgs"
-        "src"
-        "postInstall"
-      ]
-      // {
-        name = pname;
-        passthru = (arguments.passthru or { }) // {
-          afairesiKind = "html";
-        };
-        text = ''
-          open_args=()
-          if [[ -n "''${DISPLAY:-}" || -n "''${WAYLAND_DISPLAY:-}" ]]; then
-            open_args=(-o /)
-          fi
-          server_args=()
-          for argument in "$@"; do
-            case "$argument" in
-              --no-open)
-                open_args=()
-                continue
-                ;;
-              -o)
-                open_args=()
-                ;;
-              -h|--help)
-                printf '%s\n' 'Desktop runs open the browser; --no-open disables this.'
-                ;;
-            esac
-            server_args+=("$argument")
-          done
-          exec http-server ${site} "''${open_args[@]}" "''${server_args[@]}"
-        '';
-      }
-    );
-  mkLatexPackage =
-    arguments@{ pkgs, src, ... }:
-    pkgs.stdenv.mkDerivation (
-      {
-        nativeBuildInputs = [ pkgs.texliveFull ];
-        version = "0.0.0";
-      }
-      // builtins.removeAttrs arguments [ "pkgs" ]
-      // {
-        buildPhase = ''
-          runHook preBuild
-          latexmk -pdf ms.tex
-          runHook postBuild
-        '';
-        installPhase = ''
-          runHook preInstall
-          install -Dm644 ms.pdf "$out/ms.pdf"
-          runHook postInstall
-        '';
-        passthru = (arguments.passthru or { }) // {
-          afairesiKind = "latex";
-        };
-        pname = baseNameOf src;
-        strictDeps = true;
-      }
-    );
   mkPublishApp = pkgs: name: package: {
     inherit (package) meta;
     program = pkgs.lib.getExe (
@@ -901,125 +840,31 @@ let
     );
     type = "app";
   };
-  mkPythonPackage =
-    arguments@{
-      executable,
-      pkgs,
-      src,
-      ...
-    }:
-    let
-      assets = builtins.removeAttrs (builtins.readDir src) [
-        ".git"
-        ".gitignore"
-        "default.nix"
-        "main.py"
-        "test_main.py"
-      ];
-      cliName = builtins.unsafeDiscardStringContext (baseNameOf src);
-      pname = builtins.replaceStrings [ "-" ] [ "_" ] cliName;
-      python = pkgs.python3;
-    in
-    assert
-      !(builtins.pathExists (src + "/__init__.py"))
-      || throw "mkPythonPackage reserves __init__.py for main.py; move initialization into main.py";
-    assert
-      (
-        builtins.match "[a-zA-Z_][a-zA-Z0-9_]*" pname != null
-        && !(builtins.elem pname [
-          "False"
-          "None"
-          "True"
-          "and"
-          "as"
-          "assert"
-          "async"
-          "await"
-          "break"
-          "class"
-          "continue"
-          "def"
-          "del"
-          "elif"
-          "else"
-          "except"
-          "finally"
-          "for"
-          "from"
-          "global"
-          "if"
-          "import"
-          "in"
-          "is"
-          "lambda"
-          "nonlocal"
-          "not"
-          "or"
-          "pass"
-          "raise"
-          "return"
-          "try"
-          "while"
-          "with"
-          "yield"
-        ])
-      )
-      || throw "mkPythonPackage requires a valid non-keyword Python module name: ${pname}";
-    assert
-      !(arguments ? runtimeHook) || executable || throw "runtimeHook requires an executable package";
-    python.pkgs.buildPythonPackage (
-      {
-        version = "0.0.0";
-      }
-      // builtins.removeAttrs arguments [
-        "pkgs"
-        "executable"
-        "runtimeHook"
-      ]
-      // {
-        inherit pname;
-        installPhase = ''
-          runHook preInstall
-          install -Dm644 main.py "$out/${python.sitePackages}/$pname/__init__.py"
-          ${pkgs.lib.optionalString executable ''
-            mkdir -p "$out/bin"
-            printf '%s\n' '#!${python.interpreter}' "from $pname import main" 'main()' > "$out/bin/${cliName}"
-            chmod 755 "$out/bin/${cliName}"
-          ''}
-          for asset in ${pkgs.lib.escapeShellArgs (builtins.attrNames assets)}; do
-            cp -R "$asset" "$out/${python.sitePackages}/$pname/"
-          done
-          ${python.interpreter} -m compileall -q --invalidation-mode unchecked-hash \
-            "$out/${python.sitePackages}/$pname/__init__.py"
-          runHook postInstall
-        '';
-        meta =
-          builtins.removeAttrs (arguments.meta or { }) [ "mainProgram" ]
-          // pkgs.lib.optionalAttrs executable { mainProgram = cliName; };
-        passthru =
-          (arguments.passthru or { })
-          // {
-            afairesiKind = "python";
-            afairesiTestSrc = src;
-          }
-          // pkgs.lib.optionalAttrs (arguments ? runtimeHook) { inherit (arguments) runtimeHook; };
-        pyproject = false;
-        src = pkgs.lib.cleanSourceWith {
-          inherit src;
-          filter = path: _: path != toString (src + "/test_main.py");
-          name = cliName;
-        };
-      }
-    );
   mkTestEnvironment =
     { packageDrv, pkgs }:
     let
-      dependencies = pkgs.lib.concatMap (name: packageDrv.${name} or [ ]) [
-        "buildInputs"
-        "nativeBuildInputs"
-        "propagatedBuildInputs"
-        "propagatedNativeBuildInputs"
-      ];
+      dependencies =
+        packageDrv.testInputs
+        ++ pkgs.lib.concatMap (name: packageDrv.${name} or [ ]) [
+          "buildInputs"
+          "nativeBuildInputs"
+          "propagatedBuildInputs"
+          "propagatedNativeBuildInputs"
+        ];
+      fixturePlugin = pkgs.writeTextDir "_afairesi_fixtures.py" ''
+        import os
+        import pytest
+        from hypothesis import settings
+
+        ${pytestFixtures}
+
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_load_initial_conftests() -> None:
+            """Set reproducible Hypothesis defaults before loading package tests."""
+            settings.register_profile("afairesi", max_examples=100, derandomize=True)
+            settings.load_profile("afairesi")
+      '';
       python = packageDrv.pythonModule.withPackages (
         ps:
         dependencies
@@ -1029,6 +874,13 @@ let
           ps.pytest
         ]
       );
+      testVariables =
+        pkgs.lib.optionalAttrs (packageDrv ? afairesiArtifactPath) {
+          FLAKE_TEST_ARTIFACT_PATH = packageDrv.afairesiArtifactPath;
+        }
+        // pkgs.lib.optionalAttrs (packageDrv.meta ? mainProgram) {
+          PACKAGE_E2E_EXECUTABLE = pkgs.lib.getExe packageDrv;
+        };
     in
     {
       bash =
@@ -1050,13 +902,24 @@ let
           shell = pkgs.mkShell environment;
         };
       python = {
-        inherit dependencies python;
-        shell = pkgs.mkShell {
-          inputsFrom = [ packageDrv ];
-          packages = [ python ];
+        inherit fixturePlugin python testVariables;
+        nativeBuildInputs = dependencies ++ [ python ] ++ packageDrv.runtimeInputs;
+        shell = pkgs.mkShell (
+          testVariables
+          // {
+            inputsFrom = [ packageDrv ];
+            packages = [ python ] ++ packageDrv.testInputs ++ packageDrv.runtimeInputs;
+            shellHook = ''
+              export PYTHONPATH="${fixturePlugin}''${PYTHONPATH:+:$PYTHONPATH}"
+              export PYTEST_PLUGINS="_afairesi_fixtures''${PYTEST_PLUGINS:+,$PYTEST_PLUGINS}"
+            '';
+          }
+        );
+        src = packageDrv.afairesiTestSrc;
+        tyCommand = mkTyCommand {
+          inherit pkgs python;
+          inherit (packageDrv) afairesiPythonSources;
         };
-        src = packageDrv.afairesiTestSrc or packageDrv.src;
-        tyCommand = mkTyCommand { inherit pkgs python; };
       };
     }
     .${packageDrv.afairesiKind};
@@ -1085,7 +948,12 @@ let
           pkgs.runCommandLocal "treefmt-check"
             {
               meta.description = "Check the flake source tree with treefmt";
-              src = self.outPath;
+              src =
+                (import ./check-sources.nix {
+                  inherit (pkgs) lib;
+                  src = self.outPath;
+                }).treefmt
+                  config.settings.formatter;
             }
             ''
               export HOME="$TMPDIR"
@@ -1115,7 +983,11 @@ let
     in
     tool;
   mkTyCommand =
-    { pkgs, python }:
+    {
+      afairesiPythonSources,
+      pkgs,
+      python,
+    }:
     let
       tyConfig = pkgs.writeText "ty.toml" ''
         [rules]
@@ -1134,28 +1006,40 @@ let
     ''
       export PYTHONPATH=
       export XDG_CONFIG_HOME=${pkgs.emptyDirectory}
-      sources=(main.py)
-      if [[ -f test_main.py ]]; then sources+=(test_main.py); fi
       ${pkgs.lib.getExe pkgs.ty} check \
         --config-file=${tyConfig} --project . --python ${python}/bin/python \
-        "''${sources[@]}"
+        ${pkgs.lib.escapeShellArgs (map (file: "./${file}") afairesiPythonSources)}
     '';
   packageNamesByKind =
-    self: system:
-    let
-      packages = self.packages.${system};
-    in
-    builtins.groupBy (name: packages.${name}.afairesiKind or "generic") (
-      builtins.filter (name: builtins.pathExists (self.outPath + "/${name}/default.nix")) (
-        builtins.attrNames packages
-      )
-    );
+    packages:
+    builtins.groupBy (name: packages.${name}.afairesiKind or "generic") (builtins.attrNames packages);
+  pytestFixtures = ''
+    from pathlib import Path
+
+
+    @pytest.fixture
+    def flake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Give a test a disposable home and working directory."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+
+    @pytest.fixture
+    def artifact_dir(flake_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Use the declared output location, including for direct Python calls."""
+        root = flake_home / os.environ.get("FLAKE_TEST_ARTIFACT_PATH", "tmp")
+        root.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("FLAKE_ARTIFACT_DIR", str(root))
+        return root
+  '';
   pythonCheck =
     {
       name,
       packageDrv,
       pkgs,
       testEnvironment,
+      tests,
     }:
     let
       inherit (packageDrv) pythonModule;
@@ -1166,14 +1050,6 @@ let
 
         import coverage
         import pytest
-        from hypothesis import settings
-
-
-        @pytest.hookimpl(tryfirst=True)
-        def pytest_load_initial_conftests() -> None:
-            """Set reproducible Hypothesis defaults before loading package tests."""
-            settings.register_profile("afairesi", max_examples=100, derandomize=True)
-            settings.load_profile("afairesi")
 
 
         @pytest.hookimpl(wrapper=True)
@@ -1199,12 +1075,9 @@ let
     pkgs.runCommand "${name}-coverage"
       (
         {
-          inherit (testEnvironment) src;
-          nativeBuildInputs = testEnvironment.dependencies ++ [ testEnvironment.python ];
+          inherit (testEnvironment) src nativeBuildInputs;
         }
-        // pkgs.lib.optionalAttrs (packageDrv.meta ? mainProgram) {
-          PACKAGE_E2E_EXECUTABLE = pkgs.lib.getExe packageDrv;
-        }
+        // testEnvironment.testVariables
       )
       ''
         mkdir -p "$out"
@@ -1221,24 +1094,16 @@ let
             $src
             ${installedModule}
         omit =
-            */test_main.py
+            ${pkgs.lib.concatMapStringsSep "\n    " (pattern: "$src/${pattern}") layout.pythonTestPatterns}
         EOF
-        export PYTHONPATH="${startup}:${pytestPlugin}:${pythonModule.pkgs.coverage}/${pythonModule.sitePackages}:$PYTHONPATH"
+        export PYTHONPATH="${startup}:${pytestPlugin}:${testEnvironment.fixturePlugin}:${pythonModule.pkgs.coverage}/${pythonModule.sitePackages}:$PYTHONPATH"
         export HOME="$(mktemp -d)"
         cd "$out"
-        ${pythonModule.interpreter} -c '
-        import sys
-        from importlib.metadata import entry_points
-
-        import pytest
-
-        args = sys.argv[1:]
-        plugins = [ep.name for ep in entry_points(group="pytest11")]
-        if pytest.version_tuple >= (8, 4) and plugins == ["hypothesispytest"]:
-            args.extend(["--disable-plugin-autoload", "-p", "hypothesispytest"])
-        raise SystemExit(pytest.main(args))
-        ' -p _afairesi_coverage_support -p no:cacheprovider \
-          --import-mode=importlib --durations=10 --maxfail=1 "$src/test_main.py"
+        ${pythonModule.interpreter} -m pytest \
+          -p _afairesi_fixtures -p _afairesi_coverage_support -p no:cacheprovider \
+          --import-mode=importlib --durations=10 --maxfail=1 ${
+            pkgs.lib.concatMapStringsSep " " (file: ''"$src"/${pkgs.lib.escapeShellArg file}'') tests
+          }
         export COVERAGE_RCFILE="$COVERAGE_PROCESS_START"
         unset COVERAGE_PROCESS_START
         ${pythonModule.interpreter} - <<'PY'
@@ -1246,16 +1111,22 @@ let
 
         import coverage
 
+        from pathlib import Path
+
+        def source_path(path):
+            installed = Path("${installedModule}")
+            if not Path(path).is_relative_to(installed):
+                return path
+            relative = Path(path).relative_to(installed)
+            source = Path(os.environ["src"]) / ("${layout.entries.python}" if str(relative) == "__init__.py" else relative)
+            return str(source) if source.is_file() else path
+
         combined = coverage.Coverage()
         combined.combine(strict=True)
         report = coverage.Coverage(data_file=".coverage")
         report.get_data().update(
             combined.get_data(),
-            map_path=lambda path: (
-                os.environ["src"] + "/main.py"
-                if path == "${installedModule}/__init__.py"
-                else path
-            ),
+            map_path=source_path,
         )
         report.save()
         report.html_report(directory="html", show_contexts=True)
@@ -1268,12 +1139,7 @@ in
 {
   inherit lint;
   lib = {
-    inherit
-      mkBashPackage
-      mkFlake
-      mkHtmlPackage
-      mkLatexPackage
-      mkPythonPackage
-      ;
+    inherit mkFlake;
+    mkPythonWheel = (import ./builders.nix).wheel;
   };
 }

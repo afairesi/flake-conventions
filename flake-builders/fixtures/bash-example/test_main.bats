@@ -1,4 +1,5 @@
-@test "runtime dependencies should be available to tests" {
+@test "runtime and test dependencies should be available to tests" {
+  [[ "$(test-tool)" == ready ]]
   [[ "$(hello --greeting=ready)" == ready ]]
 }
 

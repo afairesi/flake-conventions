@@ -33,6 +33,7 @@ let
     ];
   };
   bashArtifact = artifactConsumer.packages.${system}.bash-example;
+  compactChecks = testFixtures.compact.checks.${system};
   customCheckArtifact = import ./artifact.nix {
     inherit pkgs repository;
     files = [ "result.txt" ];
@@ -47,6 +48,13 @@ let
     name = "bash-example";
     package = consumer.packages.${system}.bash-example;
     recovery = "pull";
+  };
+  emptyBats = pkgs.testers.testBuildFailure' {
+    drv = consumer.checks.${system}.bash-example.overrideAttrs {
+      src = pkgs.writeTextDir "test_main.bats" "# no tests";
+    };
+    expectedBuilderLogEntries = [ "No Bats tests found in bash-example/test_main.bats" ];
+    name = "empty-bats-suite";
   };
   failedCheck = pkgs.testers.testBuildFailure' {
     drv = overriddenCheck.overrideAttrs (previous: {
@@ -100,11 +108,13 @@ let
     drv = consumer.checks.${system}.ty-example.overrideAttrs {
       src = pkgs.linkFarm "invalid-python-test" {
         "main.py" = ./fixtures/example/main.py;
+        "support.py" = pkgs.writeText "support.py" "helper: str = 42";
         "test_main.py" = pkgs.writeText "test_main.py" ''value: int = "wrong"'';
       };
     };
     expectedBuilderLogEntries = [
       "test_main.py"
+      "support.py"
       "[invalid-assignment]"
     ];
     name = "python-test-type-error";
@@ -113,7 +123,7 @@ let
     inherit pkgs repository;
     files = [ "ms.pdf" ];
     name = "paper";
-    package = inputs.self.lib.mkLatexPackage {
+    package = (import ./builders.nix).latex {
       inherit pkgs;
       nativeBuildInputs = [ (pkgs.texliveBasic.withPackages (ps: [ ps.latexmk ])) ];
       postInstall = ''touch "$out/installed"'';
@@ -124,8 +134,9 @@ let
   layout = consumer.checks.${system}.layout.overrideAttrs {
     src = pkgs.runCommand "consumer-source" { } ''
       cp -R ${consumer.outPath} "$out"
-      chmod u+w "$out"
-      printf '{}\n' > "$out/flake.nix"
+      chmod u+w "$out" "$out/orphan"
+      rm "$out/orphan/test_main.nix"
+      printf '{ outputs = inputs: inputs.lib.mkFlake { artifacts.packages = { example.role = "cli"; bash-example.role = "job"; }; }; }\n' > "$out/flake.nix"
       touch "$out/flake.lock"
     '';
   };
@@ -135,10 +146,12 @@ let
   };
   overriddenCheck = overridden.checks.${system}.example;
   repository = "example.invalid/team/project";
+  summary = testFixtures.compact.packages.${system}.summary;
 in
 pkgs.runCommand "afairesi-consumer-contract"
   {
     nativeBuildInputs = [
+      emptyBats
       failedCheck
       failedNixCheck
       (failedTreeCheck "formatter" [
@@ -159,6 +172,15 @@ pkgs.runCommand "afairesi-consumer-contract"
         '';
       })
       layout
+      (compactChecks.layout.overrideAttrs {
+        src = pkgs.runCommand "sample-flake" { } ''
+          cp -R ${./samples} "$out"
+          chmod u+w "$out"
+          touch "$out/flake.lock"
+        '';
+      })
+      artifactConsumer.checks.${system}.pkgs-bash-example-artifact
+      consumer.checks.${system}.smoke-example
       consumer.checks.${system}.bash-example
       consumer.checks.${system}.pkgs-python_native-contract
       consumer.checks.${system}.nix-library
@@ -167,6 +189,7 @@ pkgs.runCommand "afairesi-consumer-contract"
       consumer.formatter.${system}
       pkgs.git
     ];
+    sampleChecks = builtins.attrValues (builtins.removeAttrs compactChecks [ "layout" ]);
   }
   ''
     (
@@ -203,6 +226,9 @@ pkgs.runCommand "afairesi-consumer-contract"
       if ${pkgs.lib.getExe customCheckArtifact} --clean; then exit 1; fi
       test -f "$result"
       ${pkgs.lib.getExe bashArtifact}
+      if TOUCH_ORIGINAL=1 ${pkgs.lib.getExe bashArtifact} --clean; then exit 1; fi
+      test -s "$result"
+      test -s "$directory"
       ${pkgs.lib.getExe bashArtifact} --clean
       test ! -e "$result"
       test ! -e "$directory"
@@ -266,16 +292,40 @@ pkgs.runCommand "afairesi-consumer-contract"
       test ! -e "$destination"
       test ! -e "$checkout/paper"
     )
+    test ! -e ${consumer.checks.${system}.bash-example.src}/default.nix
+    test ! -e ${example.src}/default.nix
+    test ! -e ${overriddenCheck.src}/default.nix
     test ! -e ${example.src}/test_main.py
     test -f ${overriddenCheck.src}/test_main.py
     test -s ${overriddenCheck}/html/index.html
+    for file in command_test.py test_directory.py conftest.py; do
+      test -f "${compactChecks.summary.src}/$file"
+      test -f "${compactChecks.layout.src}/summary/$file"
+      test ! -e "${summary.src}/$file"
+      test ! -e "${summary}/${pkgs.python3.sitePackages}/summary/$file"
+    done
     ${pkgs.python3}/bin/python - <<'PY'
     import json
+    import runpy
+    import sys
     from pathlib import Path
+
+    # A spawned Python worker loads the entry point without invoking the CLI.
+    launcher, = (path for path in Path("${example}/bin").iterdir()
+                 if path.read_bytes().startswith(b"#!${pkgs.python3.interpreter}"))
+    runpy.run_path(str(launcher), run_name="__mp_main__")
+    assert "example" not in sys.modules
+
+    sample = json.loads(Path("${compactChecks.summary}/coverage.json").read_text())["files"]
+    assert set(sample) == {"${compactChecks.summary.src}/main.py"}, sample.keys()
+    contexts = next(iter(sample.values()))["contexts"]
+    suites = {context.rsplit("/", 1)[-1].split("::")[0]
+              for line in contexts.values() for context in line if "::" in context}
+    assert suites == {"test_directory.py", "command_test.py"}, suites
 
     source = Path("${overriddenCheck.src}/main.py")
     files = json.loads(Path("${overriddenCheck}/coverage.json").read_text())["files"]
-    assert set(files) == {str(source)}
+    assert set(files) == {str(source), str(source.with_name("support.py"))}, files.keys()
     measured = files[str(source)]
     lines = [line.strip() for line in source.read_text().splitlines()]
     assert measured["missing_lines"] == [lines.index("main()") + 1]

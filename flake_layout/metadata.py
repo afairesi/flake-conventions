@@ -79,7 +79,9 @@ def package_metadata(document: nix_syntax.Document) -> tuple[str, str]:
             node = nix_syntax.resolve_expression(
                 document, node.child_by_field_name("body")
             )
-    description = _literal(document, node, ("meta", "description"))
+    description = _literal(document, node, ("meta", "description")) or _literal(
+        document, node, ("description",)
+    )
     homepage = _literal(document, node, ("meta", "homepage"))
     return " ".join(description.split()), homepage if is_homepage(homepage) else ""
 
@@ -135,18 +137,6 @@ def is_effect(value: object) -> bool:
     return isinstance(value, str) and value.isprintable() and bool(value.strip())
 
 
-def _declarations(
-    document: nix_syntax.Document, arguments: Node, field: str
-) -> Iterator[tuple[tuple[str, ...], Node]]:
-    """Read dotted and nested package names without evaluating the flake."""
-    for parts, value in _bindings(document, arguments, ("artifacts", field)):
-        packages = [(parts, value)] if parts else _bindings(document, value, ())
-        for names, expression in packages:
-            resolved = nix_syntax.resolve_expression(document, expression)
-            if names and resolved is not None:
-                yield names, resolved
-
-
 def _filenames(document: nix_syntax.Document, files: Node) -> list[str] | None:
     if files.type != "list_expression":
         return None
@@ -163,23 +153,31 @@ def _filenames(document: nix_syntax.Document, files: Node) -> list[str] | None:
 def _metadata_fields(
     document: nix_syntax.Document, arguments: Node
 ) -> Iterator[tuple[str, str, Node]]:
-    """Read package records alongside legacy roles, effects and output lists."""
-    for table in ("roles", "packages", "externalEffects"):
-        for names, value in _declarations(document, arguments, table):
-            match table, names:
-                case "roles", (name,):
-                    yield name, "role", value
-                case "externalEffects", (name,):
-                    yield name, "externalEffects", value
-                case "packages", (name, field):
-                    yield name, field, value
-                case "packages", (name,) if value.type == "list_expression":
-                    yield name, "files", value
-                case "packages", (name,):
-                    for key, expression in _bindings(document, value, ()):
-                        resolved = nix_syntax.resolve_expression(document, expression)
-                        if len(key) == 1 and resolved is not None:
-                            yield name, key[0], resolved
+    """Read dotted and nested fields from artifacts.packages."""
+    for parts, expression in _bindings(document, arguments, ("artifacts", "packages")):
+        packages = (
+            [(parts, expression)] if parts else _bindings(document, expression, ())
+        )
+        for names, entry in packages:
+            if not names:
+                continue
+            name, *rest = names
+            fields = [(tuple(rest), entry)] if rest else _bindings(document, entry, ())
+            for key, value in fields:
+                resolved = nix_syntax.resolve_expression(document, value)
+                if len(key) == 1 and resolved is not None:
+                    yield name, key[0], resolved
+
+
+def package_builder(document: nix_syntax.Document) -> str | None:
+    """Return the builder, an empty string for inference or None for native code."""
+    record = nix_syntax.call_package_body(document)
+    if record is None or record.type not in {
+        "attrset_expression",
+        "rec_attrset_expression",
+    }:
+        return None
+    return _literal(document, record, ("builder",))
 
 
 def flake_metadata(root: Path) -> tuple[str, dict[str, PackageDeclaration]]:
@@ -200,7 +198,7 @@ def flake_metadata(root: Path) -> tuple[str, dict[str, PackageDeclaration]]:
                     result.setdefault(name, {}).update(role="artifact", artifacts=files)
                 continue
             text = nix_syntax.string_value(document, value)
-            if field == "role" and text in ROLES and text is not None:
+            if field == "role" and text in ROLES:
                 result.setdefault(name, {})["role"] = text
             elif field == "recovery" and text in ("generate", "pull"):
                 result.setdefault(name, {})["recovery"] = text
@@ -208,3 +206,43 @@ def flake_metadata(root: Path) -> tuple[str, dict[str, PackageDeclaration]]:
                 result.setdefault(name, {})["external_effects"] = text
     description = _literal(document, document.root, ("description",))
     return " ".join(description.split()), result
+
+
+def _wheel_fields(document: nix_syntax.Document, node: Node) -> dict[str, Node]:
+    """Preserve the original source positions when collecting wheel selectors."""
+    fields = {
+        key[0]: value
+        for key, value in _bindings(document, node, ())
+        if key in {("pname",), ("version",), ("hash",)}
+    }
+    for parts, expression in _bindings(document, node, ("wheel",)):
+        items = [(parts, expression)] if parts else _bindings(document, expression, ())
+        for key, value in items:
+            if key in {("python",), ("abi",), ("platform",)}:
+                fields[key[0]] = value
+    return fields
+
+
+def python_wheels(
+    document: nix_syntax.Document,
+) -> Iterator[tuple[Node, dict[str, Node]]]:
+    """Locate editable wheel pins in compact declarations and nested builder calls."""
+    root = nix_syntax.call_package_body(document)
+    if root is not None and _literal(document, root, ("builder",)) == "wheel":
+        yield root, _wheel_fields(document, root)
+    if b"mkPythonWheel" not in document.source:
+        return
+    pending = [document.root]
+    while pending:
+        node = pending.pop()
+        pending.extend(reversed(node.named_children))
+        if node.type != "apply_expression":
+            continue
+        function = node.child_by_field_name("function")
+        argument = node.child_by_field_name("argument")
+        if (
+            function is not None
+            and argument is not None
+            and document.text(function).rsplit(".", 1)[-1] == "mkPythonWheel"
+        ):
+            yield argument, _wheel_fields(document, argument)

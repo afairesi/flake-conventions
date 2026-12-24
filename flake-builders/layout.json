@@ -1,0 +1,18 @@
+{
+  "entries": {
+    "bash": "main.sh",
+    "html": "index.html",
+    "latex": "ms.tex",
+    "python": "main.py"
+  },
+  "pytest": {
+    "fixtures": "conftest.py",
+    "prefix": "test_*.py",
+    "suffix": "*_test.py"
+  },
+  "tests": {
+    "bash": "test_main.bats",
+    "generic": "test_main.nix",
+    "python": "test_main.py"
+  }
+}

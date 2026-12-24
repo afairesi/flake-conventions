@@ -2,36 +2,25 @@
 """Discover package declarations and check the layout of a flake source tree."""
 
 import ast
+import fnmatch
+import json
 import keyword
 import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import cast
 
 import nix_syntax
+from flake_layout.metadata import flake_metadata, package_builder
 
-if TYPE_CHECKING:
-    from tree_sitter import Node
-
-BUILDER_KINDS = {
-    "mkBashPackage": "bash",
-    "mkHtmlPackage": "html",
-    "mkLatexPackage": "latex",
-    "mkPythonPackage": "python",
-}
-PACKAGE_MAIN_FILES = {
-    "bash": "main.sh",
-    "generic": "main.nix",
-    "html": "index.html",
-    "latex": "ms.tex",
-    "python": "main.py",
-}
-PACKAGE_TEST_FILES = {
-    "bash": "test_main.bats",
-    "generic": "test_main.nix",
-    "python": "test_main.py",
-}
+LAYOUT = Path(__file__).resolve().parents[1] / "flake-builders/layout.json"
+_layout = cast(
+    "dict[str, dict[str, str]]", json.loads(LAYOUT.read_text(encoding="utf-8"))
+)
+PACKAGE_MAIN_FILES = _layout["entries"]
+PACKAGE_TEST_FILES = _layout["tests"]
+PYTEST = _layout["pytest"]
 ROOT_FILES = ("flake.lock", "flake.nix")
 GIT = "git"
 
@@ -43,6 +32,13 @@ class Package:
     root: Path
     kind: str
     declaration: nix_syntax.Document
+
+
+def is_python_test(name: str) -> bool:
+    """Match a package-level pytest module by filename."""
+    return fnmatch.fnmatchcase(name, PYTEST["prefix"]) or fnmatch.fnmatchcase(
+        name, PYTEST["suffix"]
+    )
 
 
 def git_bytes(root: Path, *arguments: str, stdin: bytes | None = None) -> bytes:
@@ -90,25 +86,29 @@ def source_paths(root: Path) -> set[Path]:
     return paths
 
 
-def _builder_field(document: nix_syntax.Document, field: str) -> Node | None:
-    """Resolve the function or argument of the returned builder call."""
-    body = nix_syntax.call_package_body(document)
-    if body is None or body.type != "apply_expression":
-        return None
-    return nix_syntax.resolve_expression(document, body.child_by_field_name(field))
-
-
-def _package_kind(document: nix_syntax.Document) -> str:
-    """Select conventions only from recognizable builders without evaluating Nix."""
-    function = _builder_field(document, "function")
-    if function is not None and function.type == "select_expression":
-        attrs = function.child_by_field_name("attrpath")
-        if (
-            attrs is not None
-            and (parts := nix_syntax.static_attrpath(document, attrs)) is not None
-        ):
-            return BUILDER_KINDS.get(parts[-1], "generic")
-    return "generic"
+def _package_kind(
+    document: nix_syntax.Document, directory: Path, paths: set[Path], *, enrolled: bool
+) -> str:
+    """Infer a registered record from the same entry points as mkFlake."""
+    builder = package_builder(document)
+    if builder is None or builder == "wheel":
+        return "generic"
+    if builder:
+        if builder not in PACKAGE_MAIN_FILES:
+            msg = f"{directory}/default.nix: unknown builder {builder!r}"
+            raise ValueError(msg)
+        return builder
+    if not enrolled:
+        return "generic"
+    kinds = [
+        kind
+        for kind, marker in PACKAGE_MAIN_FILES.items()
+        if directory / marker in paths
+    ]
+    if len(kinds) != 1:
+        msg = f"{directory}/default.nix: set builder explicitly for {kinds}"
+        raise ValueError(msg)
+    return kinds[0]
 
 
 def _declarations(paths: set[Path], filename: str) -> list[Path]:
@@ -118,8 +118,12 @@ def _declarations(paths: set[Path], filename: str) -> list[Path]:
     )
 
 
-def detect_packages(root: Path, paths: set[Path]) -> tuple[list[Package], list[Path]]:
+def detect_packages(
+    root: Path, paths: set[Path], *, enrolled: set[str] | None = None
+) -> tuple[list[Package], list[Path]]:
     """Read package declarations and identify tracked declarations missing on disk."""
+    if enrolled is None:
+        enrolled = set(flake_metadata(root)[1]) if Path("flake.nix") in paths else set()
     result = []
     missing = []
     for relative in _declarations(paths, "default.nix"):
@@ -133,7 +137,18 @@ def detect_packages(root: Path, paths: set[Path]) -> tuple[list[Package], list[P
             missing.append(relative)
             continue
         document = nix_syntax.parse(source, str(relative))
-        result.append(Package(path.parent, _package_kind(document), document))
+        result.append(
+            Package(
+                path.parent,
+                _package_kind(
+                    document,
+                    relative.parent,
+                    paths,
+                    enrolled=relative.parent.name in enrolled,
+                ),
+                document,
+            )
+        )
     return result, missing
 
 
@@ -145,10 +160,14 @@ def validate_python_package_names(packages: list[Package]) -> None:
             continue
         name = package.root.name
         module = name.replace("-", "_")
-        if not module.isidentifier() or keyword.iskeyword(module):
+        if (
+            not module.isascii()
+            or not module.isidentifier()
+            or keyword.iskeyword(module)
+        ):
             msg = (
                 f"{name}: installed Python module must be "
-                "a valid non-keyword identifier"
+                "a valid non-keyword ASCII identifier"
             )
             raise ValueError(msg)
         if module in modules:
@@ -295,25 +314,7 @@ def _source(path: Path) -> ast.Module:
         raise ValueError(message) from error
 
 
-def _python_library(document: nix_syntax.Document) -> bool:
-    """Read the executable setting from the Python builder's arguments."""
-    argument = _builder_field(document, "argument")
-    if argument is None or argument.type not in {
-        "attrset_expression",
-        "rec_attrset_expression",
-    }:
-        return False
-    bindings = nix_syntax.binding_set(argument)
-    return [
-        document.text(value)
-        for binding in (bindings.named_children if bindings is not None else [])
-        if (attrpath := binding.child_by_field_name("attrpath")) is not None
-        and nix_syntax.static_attrpath(document, attrpath) == ("executable",)
-        and (value := binding.child_by_field_name("expression")) is not None
-    ] == ["false"]
-
-
-def _python_source_issues(package: Package, main: Path) -> list[str]:
+def _python_source_issues(package: Package, main: Path, role: str | None) -> list[str]:
     """Check the installed module without executing its declarations."""
     module = _source(main)
     bindings = _bindings(module.body)
@@ -321,10 +322,12 @@ def _python_source_issues(package: Package, main: Path) -> list[str]:
     issues = []
     if _test_names_from_ast(module, bindings):
         issues.append(prefix + "move test definitions to test_main.py")
-    if _python_library(package.declaration):
+    if role == "library":
         return issues
     entrypoint = bindings.get("main")
-    if isinstance(entrypoint, ast.AsyncFunctionDef):
+    if entrypoint is None and role is not None:
+        issues.append(prefix + "executable must define or import main")
+    elif isinstance(entrypoint, ast.AsyncFunctionDef):
         issues.append(prefix + "main must be synchronous; the executable calls main()")
     elif isinstance(entrypoint, (ast.FunctionDef, ast.Lambda)) and (
         len(entrypoint.args.posonlyargs) + len(entrypoint.args.args)
@@ -358,15 +361,13 @@ class _Layout:
             self.issues.append(f"{relative}: missing required tracked regular file")
         return None
 
-    def check_package(self, package: Package) -> None:
+    def check_package(self, package: Package, role: str | None) -> None:
         """Check the files that belong to this package's builder."""
         directory = package.root.relative_to(self.root)
         main = self.select(
-            directory / PACKAGE_MAIN_FILES[package.kind],
+            directory / PACKAGE_MAIN_FILES.get(package.kind, "main.nix"),
             required=package.kind != "generic",
         )
-        suite = PACKAGE_TEST_FILES.get(package.kind)
-        tests = self.select(directory / suite) if suite is not None else None
         if package.kind == "python":
             if directory / "__init__.py" in self.paths:
                 self.issues.append(
@@ -374,21 +375,31 @@ class _Layout:
                     "move initialization into main.py"
                 )
             if main is not None:
-                self.issues.extend(_python_source_issues(package, main))
-            if tests is not None:
-                _source(tests)
-        elif package.kind == "generic":
-            for source in (main, tests):
-                if source is not None:
-                    nix_syntax.parse(
-                        source.read_bytes(), str(source.relative_to(self.root))
-                    )
+                self.issues.extend(_python_source_issues(package, main, role))
+        elif package.kind == "generic" and main is not None:
+            nix_syntax.parse(main.read_bytes(), str(main.relative_to(self.root)))
+
+    def check_suite(self, path: Path, kind: str | None) -> None:
+        """Check candidate files in a single pass over the source inventory."""
+        if kind == "python" and (
+            is_python_test(path.name) or path.name == PYTEST["fixtures"]
+        ):
+            if source := self.select(path, required=True):
+                _source(source)
+        elif path.name in PACKAGE_TEST_FILES.values():
+            if kind is None or PACKAGE_TEST_FILES.get(kind) != path.name:
+                self.issues.append(
+                    f"{path}: test suite is not discovered by this package layout"
+                )
+            elif (source := self.select(path, required=True)) and kind == "generic":
+                nix_syntax.parse(source.read_bytes(), str(path))
 
 
 def validate_flake_source(root: Path) -> None:
     """Check the flake layout in a Git checkout or an exported source tree."""
     layout = _Layout(root, source_paths(root))
-    packages, missing = detect_packages(root, layout.paths)
+    declarations = flake_metadata(root)[1] if Path("flake.nix") in layout.paths else {}
+    packages, missing = detect_packages(root, layout.paths, enrolled=set(declarations))
     validate_python_package_names(packages)
     for filename in ROOT_FILES:
         path = layout.select(Path(filename), required=True)
@@ -397,8 +408,14 @@ def validate_flake_source(root: Path) -> None:
     for config in _declarations(layout.paths, "configuration.nix"):
         if not (root / config.parent).is_symlink() and layout.select(config):
             layout.select(config.with_name("hardware-configuration.nix"))
+    kinds = {package.root.name: package.kind for package in packages}
     for package in packages:
-        layout.check_package(package)
+        layout.check_package(
+            package, declarations.get(package.root.name, {}).get("role")
+        )
+    for path in sorted(layout.paths):
+        if len(path.parent.parts) == 1:
+            layout.check_suite(path, kinds.get(path.parent.name))
     layout.issues.extend(
         f"{path}: missing required tracked regular file" for path in missing
     )

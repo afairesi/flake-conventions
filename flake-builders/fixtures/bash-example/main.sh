@@ -10,6 +10,9 @@ if (($# == 0)) && [[ -v FLAKE_ARTIFACT_DIR ]]; then
       hello --greeting="$GREETING" >"$FLAKE_ARTIFACT_DIR/result.txt"
     fi
     printf '%s\n' "$PWD" >"$FLAKE_ARTIFACT_DIR/directory.txt"
+    if [[ -v TOUCH_ORIGINAL ]]; then
+      touch "$FLAKE_ARTIFACT_DIR/../directory.txt"
+    fi
   fi
   exit 0
 fi

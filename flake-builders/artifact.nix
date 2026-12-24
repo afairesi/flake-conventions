@@ -113,13 +113,19 @@ let
             exit 1
           fi
         done
-        for i in "''${!originals[@]}"; do
-          file=''${originals[i]}
+        verify_stamp() {
+          local i=$1
+          local file=''${originals[i]}
           check_file "$original/$file"
           if [[ $(${pkgs.coreutils}/bin/stat -c '%d:%i:%z' -- "$original/$file") != "''${stamps[i]}" ]]; then
             printf 'File changed during verification: %s\n' "$original/$file" >&2
             exit 1
           fi
+        }
+        for i in "''${!originals[@]}"; do verify_stamp "$i"; done
+        for i in "''${!originals[@]}"; do
+          verify_stamp "$i"
+          file=''${originals[i]}
           ${pkgs.coreutils}/bin/rm -- "$original/$file"
           printf 'Removed %s\n' "$original/$file"
         done
@@ -127,6 +133,7 @@ let
     ''}
   '';
   main = package.meta.mainProgram or name;
+  outputs = lib.genAttrs files (_: true);
   phase = if package.afairesiKind or "" == "bash" then "checkPhase" else "postFixup";
   validComponent =
     value:
@@ -137,17 +144,26 @@ let
       ".git"
     ])
     && builtins.match "[A-Za-z0-9._+-]+" value != null;
+  validOutput =
+    path:
+    let
+      parent = dirOf path;
+    in
+    parent == "." || (!(builtins.hasAttr parent outputs) && validOutput parent);
   validPath = value: builtins.isString value && lib.all validComponent (lib.splitString "/" value);
 in
-assert lib.assertMsg (
-  validComponent name
-  && validComponent main
-  && validPath repository
-  && builtins.isList files
-  && lib.all validPath files
-  && builtins.length files == builtins.length (lib.unique files)
-  && !(isLatex && recovery == "pull")
-) "Artifact package and executable names must be safe components and paths must be relative";
+assert lib.assertMsg
+  (
+    validComponent name
+    && validComponent main
+    && validPath repository
+    && builtins.isList files
+    && lib.all validPath files
+    && builtins.length files == builtins.length (builtins.attrNames outputs)
+    && lib.all validOutput files
+    && !(isLatex && recovery == "pull")
+  )
+  "Artifact names must be safe and output paths must be relative, unique and never directories of other outputs";
 package.overrideAttrs (previous: {
   ${phase} =
     (previous.${phase} or "")
