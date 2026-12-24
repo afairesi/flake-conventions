@@ -1,6 +1,8 @@
 # Copyright (c) 2026- Paschalis Bizopoulos
 """Read package metadata and behavior without running Nix."""
 
+import re
+from collections import Counter
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
 
@@ -140,14 +142,37 @@ def is_effect(value: object) -> bool:
 def _filenames(document: nix_syntax.Document, files: Node) -> list[str] | None:
     if files.type != "list_expression":
         return None
-    filenames = set()
+    filenames = []
     for item in files.children_by_field_name("element"):
         literal = nix_syntax.resolve_expression(document, item)
         name = nix_syntax.string_value(document, literal) if literal else None
         if name is None:
             return None
-        filenames.add(name)
+        filenames.append(name)
     return sorted(filenames)
+
+
+def is_artifact_component(value: str) -> bool:
+    """Match the launcher's rules for package names and individual path parts."""
+    return (
+        value.lower() not in {".", "..", ".git"}
+        and re.fullmatch(r"[a-zA-Z0-9_.+-]+", value) is not None
+    )
+
+
+def invalid_artifacts(files: list[str]) -> set[str]:
+    """Find unsafe names, repeated outputs and file/directory conflicts."""
+    counts = Counter(files)
+    invalid = set()
+    for path, count in counts.items():
+        if count > 1 or not all(map(is_artifact_component, path.split("/"))):
+            invalid.add(path)
+        parent = path.rpartition("/")[0]
+        while parent:
+            if parent in counts:
+                invalid.update((path, parent))
+            parent = parent.rpartition("/")[0]
+    return invalid
 
 
 def _metadata_fields(

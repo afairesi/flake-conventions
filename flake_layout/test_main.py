@@ -287,6 +287,42 @@ def test_metadata_should_read_package_records_without_evaluation(
         raise AssertionError(metadata)
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        '"data" "data"',
+        '"data/nested/report" "data"',
+        '"report" "report/part"',
+        '"data/.GiT/config"',
+        '"a//b"',
+        '"../output"',
+    ],
+)
+def test_layout_should_reject_unsafe_and_conflicting_outputs(
+    root: Path, files: str
+) -> None:
+    """Check literal file declarations before running a generator."""
+    (root / "flake.nix").write_text(
+        "{ outputs = inputs: inputs.lib.mkFlake { "
+        f"artifacts.packages.example.files = [ {files} ]; "
+        "}; }"
+    )
+    with pytest.raises(ValueError, match="example: unsafe or conflicting outputs"):
+        flake_layout.validate_flake_source(root)
+
+
+def test_layout_should_allow_shared_directories_and_distinct_prefixes(
+    root: Path,
+) -> None:
+    """Only whole path components can collide with directories."""
+    (root / "flake.nix").write_text("""
+        { outputs = inputs: inputs.lib.mkFlake {
+          artifacts.packages.example.files = [ "data" "data-1/a" "data-1/b" ];
+        }; }
+    """)
+    flake_layout.validate_flake_source(root)
+
+
 @pytest.mark.parametrize("suite", ["orphan/test_main.py", "example/test_main.bats"])
 def test_layout_should_reject_undiscovered_suites(root: Path, suite: str) -> None:
     """A misplaced conventional suite should fail the layout check."""

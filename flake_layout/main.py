@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import cast
 
 import nix_syntax
-from flake_layout.metadata import flake_metadata, package_builder
+from flake_layout.metadata import (
+    flake_metadata,
+    invalid_artifacts,
+    is_artifact_component,
+    package_builder,
+)
 
 LAYOUT = Path(__file__).resolve().parents[1] / "flake-builders/layout.json"
 _layout = cast(
@@ -379,6 +384,17 @@ class _Layout:
         elif package.kind == "generic" and main is not None:
             nix_syntax.parse(main.read_bytes(), str(main.relative_to(self.root)))
 
+    def check_artifacts(self, name: str, files: list[str] | None) -> None:
+        """Validate literal output declarations using the launcher's path rules."""
+        if files is None:
+            return
+        if not is_artifact_component(name):
+            self.issues.append(f"flake.nix: invalid artifact package name {name!r}")
+        if invalid := invalid_artifacts(files):
+            self.issues.append(
+                f"flake.nix: {name}: unsafe or conflicting outputs {sorted(invalid)!r}"
+            )
+
     def check_suite(self, path: Path, kind: str | None) -> None:
         """Check candidate files in a single pass over the source inventory."""
         if kind == "python" and (
@@ -401,6 +417,8 @@ def validate_flake_source(root: Path) -> None:
     declarations = flake_metadata(root)[1] if Path("flake.nix") in layout.paths else {}
     packages, missing = detect_packages(root, layout.paths, enrolled=set(declarations))
     validate_python_package_names(packages)
+    for name, entry in declarations.items():
+        layout.check_artifacts(name, entry.get("artifacts"))
     for filename in ROOT_FILES:
         path = layout.select(Path(filename), required=True)
         if path is not None and filename == "flake.nix":

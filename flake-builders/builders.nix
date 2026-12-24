@@ -260,6 +260,22 @@ in
       wheel ? { },
       ...
     }:
+    let
+      format = "wheel";
+      wheelSource =
+        finalAttrs:
+        pkgs.fetchPypi (
+          {
+            dist = "py3";
+            python = "py3";
+          }
+          // wheel
+          // {
+            inherit (finalAttrs) pname version;
+            inherit format hash;
+          }
+        );
+    in
     pythonPackages.buildPythonPackage (
       finalAttrs:
       builtins.removeAttrs arguments [
@@ -269,19 +285,8 @@ in
         "pythonPackages"
       ]
       // {
-        format = "wheel";
-        src = pkgs.fetchPypi (
-          {
-            dist = "py3";
-            python = "py3";
-          }
-          // wheel
-          // {
-            inherit (finalAttrs) pname version;
-            inherit hash;
-            format = "wheel";
-          }
-        );
+        inherit format;
+        src = wheelSource finalAttrs;
       }
     );
 }
