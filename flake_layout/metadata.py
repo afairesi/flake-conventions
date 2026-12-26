@@ -137,14 +137,14 @@ def is_effect(value: object) -> bool:
 
 def _declarations(
     document: nix_syntax.Document, arguments: Node, field: str
-) -> Iterator[tuple[str, Node]]:
+) -> Iterator[tuple[tuple[str, ...], Node]]:
     """Read dotted and nested package names without evaluating the flake."""
     for parts, value in _bindings(document, arguments, ("artifacts", field)):
         packages = [(parts, value)] if parts else _bindings(document, value, ())
         for names, expression in packages:
             resolved = nix_syntax.resolve_expression(document, expression)
-            if len(names) == 1 and resolved is not None:
-                yield names[0], resolved
+            if names and resolved is not None:
+                yield names, resolved
 
 
 def _filenames(document: nix_syntax.Document, files: Node) -> list[str] | None:
@@ -160,43 +160,26 @@ def _filenames(document: nix_syntax.Document, files: Node) -> list[str] | None:
     return sorted(filenames)
 
 
-def _package_fields(
-    document: nix_syntax.Document,
-    arguments: Node,
-) -> Iterator[tuple[str, str, Node]]:
-    """Read both dotted and nested declarations, including legacy output lists."""
-    for parts, expression in _bindings(document, arguments, ("artifacts", "packages")):
-        packages = (
-            [(parts, expression)] if parts else _bindings(document, expression, ())
-        )
-        for names, node in packages:
-            value = nix_syntax.resolve_expression(document, node)
-            if not names or value is None:
-                continue
-            if len(names) == 1 and value.type == "list_expression":
-                yield names[0], "files", value
-                continue
-            fields = (
-                [(names[1:], value)]
-                if len(names) > 1
-                else _bindings(document, value, ())
-            )
-            for field, attr in fields:
-                resolved = nix_syntax.resolve_expression(document, attr)
-                if len(field) == 1 and resolved is not None:
-                    yield names[0], field[0], resolved
-
-
 def _metadata_fields(
-    document: nix_syntax.Document,
-    arguments: Node,
+    document: nix_syntax.Document, arguments: Node
 ) -> Iterator[tuple[str, str, Node]]:
-    """Include older flakes that declare roles and effects in separate tables."""
-    for name, value in _declarations(document, arguments, "roles"):
-        yield name, "role", value
-    yield from _package_fields(document, arguments)
-    for name, value in _declarations(document, arguments, "externalEffects"):
-        yield name, "externalEffects", value
+    """Read package records alongside legacy roles, effects and output lists."""
+    for table in ("roles", "packages", "externalEffects"):
+        for names, value in _declarations(document, arguments, table):
+            match table, names:
+                case "roles", (name,):
+                    yield name, "role", value
+                case "externalEffects", (name,):
+                    yield name, "externalEffects", value
+                case "packages", (name, field):
+                    yield name, field, value
+                case "packages", (name,) if value.type == "list_expression":
+                    yield name, "files", value
+                case "packages", (name,):
+                    for key, expression in _bindings(document, value, ()):
+                        resolved = nix_syntax.resolve_expression(document, expression)
+                        if len(key) == 1 and resolved is not None:
+                            yield name, key[0], resolved
 
 
 def flake_metadata(root: Path) -> tuple[str, dict[str, PackageDeclaration]]:

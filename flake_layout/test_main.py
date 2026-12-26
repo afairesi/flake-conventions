@@ -241,7 +241,10 @@ def test_metadata_should_read_package_records_without_evaluation(
     """Recognize literal tables, dotted fields, aliases and empty output lists."""
     (tmp_path / "flake.nix").write_text("""
     { outputs = inputs: let local = { role = "cli"; }; in inputs.lib.mkFlake {
+        artifacts.roles.legacy = "job";
+        artifacts.externalEffects = { legacy = "Updates data."; };
         artifacts.packages = {
+            archive = [ "archive.zip" ];
             serve = { role = "server"; externalEffects = "Stores files."; };
             task = local;
             dynamic.files = [];
@@ -254,6 +257,8 @@ def test_metadata_should_read_package_records_without_evaluation(
     """)
     metadata = flake_metadata(tmp_path)[1]
     if metadata != {
+        "legacy": {"role": "job", "external_effects": "Updates data."},
+        "archive": {"role": "artifact", "artifacts": ["archive.zip"]},
         "serve": {"role": "server", "external_effects": "Stores files."},
         "task": {"role": "cli"},
         "dynamic": {"role": "artifact", "artifacts": []},
